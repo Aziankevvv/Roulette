@@ -7,6 +7,7 @@ local CONFIG = {
   modem = "back",
   speaker = nil, -- nil: angeschlossenen Speaker automatisch suchen
   minChip = 100,
+  maxChip = 5000,
   maxPlayers = 4,
   bankTimeout = 8,
   journal = "roulette_offen.txt",
@@ -280,9 +281,9 @@ local function button(x,y,w,h,s,bg,fg,action,data,compact)
   if compact or not bigLabel(x,y,w,h,s,fg,bg) then label(x,y+math.floor((h-1)/2),w,s,fg,bg) end
   if action then buttons[#buttons+1]={x=x,y=y,w=w,h=h,action=action,data=data} end
 end
-local function betControl(x,y,w,h,text,bg,fg,action,data)
+local function betControl(x,y,w,h,text,bg,fg,action,data,selected)
   local key=action..":"..tostring(data)
-  local border=pressedKey==key and C.yellow or C.lightGray
+  local border=pressedKey==key and C.yellow or (selected and C.white or C.lightGray)
   rect(x,y,w,h,border)
   if w>2 and h>2 then
     rect(x+1,y+1,w-2,h-2,bg)
@@ -394,13 +395,26 @@ local function header(s)
   label(1,1,W,"R O U L E T T E   |   EUROPEAN   |   0 - 36",C.yellow,C.black)
   label(1,2,W,s,C.white,C.black)
 end
-local function totalFor(kind,value)
-  local n=0
-  for _,b in ipairs(bets) do if b.kind==kind and b.value==value then n=n+b.amount end end
-  return n
+local function chipColor(amount)
+  if amount>=5000 then return C.black,C.white end
+  if amount>=2500 then return C.blue,C.white end
+  if amount>=1000 then return C.green,C.white end
+  if amount>=500 then return C.red,C.white end
+  return C.yellow,C.black
+end
+local function chipsFor(kind,value)
+  local chips={}
+  local function collect(list)
+    for _,b in ipairs(list) do
+      if b.kind==kind and b.value==value then chips[#chips+1]=b.amount end
+    end
+  end
+  for _,p in ipairs(players) do collect(p.bets) end
+  collect(bets)
+  return chips
 end
 local function field(x,y,w,h,text,bg,fg,bet,active)
-  local staked=totalFor(bet.kind,bet.value)
+  local chips=chipsFor(bet.kind,bet.value)
   -- Black grid lines frame the number pockets and outside bets.
   rect(x,y,w,h,C.black)
   -- Shared one-character grid lines keep the layout crisp without thick gaps.
@@ -439,8 +453,24 @@ local function field(x,y,w,h,text,bg,fg,bet,active)
     mon.setCursorPos(x,y); mon.setBackgroundColor(C.black); mon.setTextColor(C.orange); mon.write("+")
   end
   if active then buttons[#buttons+1]={x=x,y=y,w=w,h=h,action="bet",data=bet} end
-  if staked>0 then
-    mon.setCursorPos(x,y); mon.setBackgroundColor(C.black); mon.setTextColor(C.yellow); mon.write("*")
+  if #chips>0 then
+    local slots=math.max(1,w-1)
+    local countText=""
+    if #chips>1 then
+      countText="x"..#chips
+      if #countText>slots-1 then countText="+" end
+    end
+    local shown=math.max(1,math.min(#chips,slots-#countText))
+    local first=#chips-shown+1
+    for i=first,#chips do
+      local chipBg,chipFg=chipColor(chips[i])
+      mon.setCursorPos(x+1+i-first,y)
+      mon.setBackgroundColor(chipBg); mon.setTextColor(chipFg); mon.write("o")
+    end
+    if countText~="" then
+      mon.setCursorPos(x+1+shown,y)
+      mon.setBackgroundColor(C.black); mon.setTextColor(C.yellow); mon.write(countText)
+    end
   end
 end
 local function drawBoard()
@@ -476,16 +506,26 @@ local function drawBoard()
   label(x,infoY,boardW,"BALANCE: "..balance.." | CHIP: "..chip.." | BET: "..total,C.yellow,C.black)
   local n=math.floor(boardW/7)
   if screen=="betting" then
+    local chipH=math.max(1,math.floor(controlH/2))
+    local adjustH=controlH-chipH
+    local chipW=math.floor(boardW/5)
+    local values={100,500,1000,2500,5000}
+    for i,value in ipairs(values) do
+      local start=x+(i-1)*chipW
+      local width=i==#values and (boardW-4*chipW) or (chipW-1)
+      local bg,fg=chipColor(value)
+      betControl(start,controlY,width,chipH,tostring(value),bg,fg,"chip_preset",value,chip==value)
+    end
     local controls={
-      {"-100",C.red,C.white,"chip",-100}, {"+100",C.gray,C.white,"chip",100},
-      {"+50",C.gray,C.white,"chip",50}, {"+1000",C.gray,C.white,"chip",1000},
+      {"-100",C.red,C.white,"chip",-100}, {"+50",C.gray,C.white,"chip",50},
+      {"+100",C.gray,C.white,"chip",100}, {"+1000",C.gray,C.white,"chip",1000},
       {"CLR 100",C.brown,C.white,"chip_reset"}, {"UNDO",C.orange,C.black,"undo"},
       {"CONFIRM",C.lime,C.black,"submit"},
     }
     for i,c in ipairs(controls) do
       local start=x+(i-1)*n
       local width=i==#controls and (boardW-6*n) or (n-1)
-      betControl(start,controlY,width,controlH,c[1],c[2],c[3],c[4],c[5])
+      betControl(start,controlY+chipH,width,adjustH,c[1],c[2],c[3],c[4],c[5])
     end
   end
 end
@@ -518,6 +558,16 @@ end
 local function uButton(x,y,w,h,text,bg,fg,action,data)
   uRect(x,y,w,h,bg); uLabel(x,y+math.floor((h-1)/2),w,text,fg,bg)
   if action then uiButtons[#uiButtons+1]={x=x,y=y,w=w,h=h,action=action,data=data} end
+end
+local function uSpinButton(x,y,w,h)
+  if w>2 and h>2 then
+    uRect(x,y,w,h,C.yellow)
+    uRect(x+1,y+1,w-2,h-2,C.lime)
+    uLabel(x+1,y+math.floor((h-1)/2),w-2,"SPIN",C.black,C.lime)
+    uiButtons[#uiButtons+1]={x=x,y=y,w=w,h=h,action="spin"}
+  else
+    uButton(x,y,w,h,"SPIN",C.lime,C.black,"spin")
+  end
 end
 local function drawControl()
   uiButtons={}; control.setBackgroundColor(C.green); control.clear()
@@ -552,13 +602,16 @@ local function drawControl()
     uButton(padX+2*kw,y,kw-1,kh,"OK",C.lime,C.black,"confirm")
     uButton(padX,y+kh+gap,padW-1,kh,"CANCEL",C.red,C.white,"cancel")
   elseif screen=="lobby" or screen=="results" then
-    local rh=math.max(1,math.floor((CH-5-3*gap-actionH)/4))
+    local rosterY=CH<12 and 2 or 3
+    local spinH=math.max(actionH,math.min(4,math.floor(CH/4)))
+    local spinY=CH-2-spinH
+    local rh=math.max(1,math.floor((spinY-rosterY-3*gap)/4))
     local left=CW<25 and CW-8 or math.floor(CW*0.46)
     local middle=math.floor((CW-left)/2)
     local right=CW-left-middle
     local nextPlayer=nextSession()
     for i,s in ipairs(sessions) do
-      local y=3+(i-1)*(rh+gap)
+      local y=rosterY+(i-1)*(rh+gap)
       local bal=(s.estimated and "~" or "")..tostring(s.balance)
       uRect(1,y,left,rh,C.black)
       if screen=="results" then
@@ -580,10 +633,17 @@ local function drawControl()
       end
     end
     if screen=="lobby" then
-      local w=math.floor(CW/2)
-      local y=3+4*rh+3*gap
-      if mode=="multi" and #sessions<CONFIG.maxPlayers then uButton(1,y,w,actionH,CW<25 and "ADD" or "ADD CARD",C.gray,C.white,"join") end
-      if #players>0 and not nextPlayer then uButton(w+1,y,CW-w,actionH,"SPIN",C.lime,C.black,"spin") end
+      local canAdd=mode=="multi" and #sessions<CONFIG.maxPlayers
+      local canSpin=#players>0 and not nextPlayer
+      if canAdd and canSpin then
+        local addW=math.floor(CW/3)
+        uButton(1,spinY,addW,spinH,CW<25 and "ADD" or "ADD CARD",C.gray,C.white,"join")
+        uSpinButton(addW+1,spinY,CW-addW,spinH)
+      elseif canAdd then
+        uButton(1,spinY,CW,spinH,CW<25 and "ADD" or "ADD CARD",C.gray,C.white,"join")
+      elseif canSpin then
+        uSpinButton(1,spinY,CW,spinH)
+      end
     end
   elseif screen=="history" then
     local pageSize=math.max(1,CH-6)
@@ -686,6 +746,17 @@ local function bank(command,acct,amount,pin)
     end
   end
 end
+local function beginPlayer(player)
+  current=player; bets={}; total=0; chip=CONFIG.minChip
+  pressedKey=nil; pressedTimer=nil; screen="betting"
+  local ok,res=bank("bal",player.account,nil,player.pin)
+  if ok==true and tonumber(res) then
+    player.balance=tonumber(res); player.estimated=false
+    status="Your turn: choose a chip and place bets."
+  else
+    player.estimated=true; status="Balance could not be refreshed."
+  end
+end
 local function login(pin)
   status="Checking account with bank..."; draw()
   local ok,res=bank("bal",account,nil,pin)
@@ -695,6 +766,7 @@ local function login(pin)
   local session={account=account,pin=pin,balance=tonumber(res),estimated=false,roundBet=false}
   sessions[#sessions+1]=session
   current=nil; account=nil; bets={}; total=0; screen="lobby"; status="Signed in. Players bet in login order."
+  if #players>0 and nextSession()==session then beginPlayer(session) end
 end
 local function submitPlayer()
   if not current then screen="lobby"; status="Please sign in first."; return end
@@ -717,7 +789,9 @@ local function submitPlayer()
   p.stage="WITHDRAWN"; journal("WITHDRAWAL CONFIRMED")
   current.balance=current.balance-total; current.roundBet=true
   current=nil; bets={}; total=0
-  screen="lobby"; status="Bet accepted. Next player, or spin."
+  local nextPlayer=nextSession()
+  if nextPlayer then beginPlayer(nextPlayer)
+  else screen="lobby"; status="All bets accepted. Press SPIN." end
 end
 local function spin()
   if #players==0 or nextSession() then status="Each signed-in player must bet or leave first."; return end
@@ -831,7 +905,7 @@ while true do
       if x>=b.x and x<b.x+b.w and y>=b.y and y<b.y+b.h then
         sound("hat",0.4,15)
         local a,d=b.action,b.data
-        if side==CONFIG.monitor and (a=="chip" or a=="chip_reset" or a=="undo" or a=="submit") then
+        if side==CONFIG.monitor and (a=="chip" or a=="chip_preset" or a=="chip_reset" or a=="undo" or a=="submit") then
           pressedKey=a..":"..tostring(d)
           pressedTimer=os.startTimer(0.7)
         end
@@ -839,11 +913,14 @@ while true do
         elseif a=="bet" then
           if chip<=MAX_EXACT_WAGER-total then
             bets[#bets+1]={kind=d.kind,value=d.value,label=d.label,amount=chip}; total=total+chip
-            status="Bet: "..d.label.." +"..chip
+            local stack=chipsFor(d.kind,d.value)
+            status="Bet: "..d.label.." +"..chip.." | "..#stack.." chips"
           else status="Amount exceeds safe numeric precision." end
         elseif a=="chip" then
-          if d>0 and chip>MAX_EXACT_WAGER-d then status="Amount exceeds safe numeric precision."
-          else chip=math.max(CONFIG.minChip,chip+d); status="Chip value: "..chip end
+          chip=math.max(CONFIG.minChip,math.min(CONFIG.maxChip,chip+d))
+          status=chip==CONFIG.maxChip and d>0 and "Max chip: 5000; place multiple chips." or "Chip value: "..chip
+        elseif a=="chip_preset" then
+          chip=d; status="Chip value: "..chip
         elseif a=="chip_reset" then chip=CONFIG.minChip; status="Chip value reset to 100."
         elseif a=="undo" then
           local last=table.remove(bets)
@@ -866,12 +943,7 @@ while true do
         elseif a=="history_older" then historyPage=historyPage+1
         elseif a=="history_close" then screen=returnScreen or "menu"; returnScreen=nil
         elseif a=="select" then
-          if d==nextSession() then
-            current=d; bets={}; total=0; chip=CONFIG.minChip; pressedKey=nil; pressedTimer=nil; screen="betting"
-            local ok,res=bank("bal",d.account,nil,d.pin)
-            if ok==true and tonumber(res) then d.balance=tonumber(res); d.estimated=false; status="Tap fields on the table to place chips."
-            else d.estimated=true; status="Balance could not be refreshed." end
-          end
+          if d==nextSession() then beginPlayer(d) end
         elseif a=="lobby" then current=nil; bets={}; total=0; screen="lobby"; status="Unconfirmed chips removed."
         elseif a=="stay" then d.decided=true; status="Player stays signed in."; finishDecisions()
         elseif a=="leave" then
