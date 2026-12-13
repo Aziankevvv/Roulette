@@ -14,11 +14,11 @@ local CONFIG = {
 
 local C = colors
 local mon = peripheral.wrap(CONFIG.monitor)
-if not mon or not peripheral.hasType(CONFIG.monitor, "monitor") then
+if not mon or peripheral.getType(CONFIG.monitor) ~= "monitor" then
   error("Ein Advanced Monitor muss an '" .. CONFIG.monitor .. "' angeschlossen sein.", 0)
 end
 if not mon.isColor() then error("Bitte einen Advanced Monitor verwenden.", 0) end
-if not peripheral.hasType(CONFIG.modem, "modem") then
+if peripheral.getType(CONFIG.modem) ~= "modem" then
   error("Kein Modem an '" .. CONFIG.modem .. "'. CONFIG.modem anpassen.", 0)
 end
 mon.setTextScale(0.5)
