@@ -83,7 +83,7 @@ local cellW=math.floor((W-wheelW-2)/14)
 local zeroW,columnW=cellW,cellW
 local boardW=cellW*12+zeroW+columnW
 local bx=wheelW+2+math.floor((W-wheelW-1-boardW)/2)
-local rowH=math.max(2,math.floor((H-10)/6))
+local rowH=math.max(2,math.floor((H-6)/6))
 local controlH=rowH
 local boardY=4
 local dozenY=boardY+rowH*3
@@ -91,9 +91,9 @@ local infoY=dozenY+rowH*2
 local controlY=infoY+1
 local statusY=controlY+controlH
 local wheelRX=math.floor((wheelW-4)/2)
-local wheelRY=math.min(math.floor(wheelRX*0.8),math.floor((H-12)/2))
+local wheelRY=math.min(math.floor(wheelRX*0.8),math.floor((H-4)/2))
 local wheelCX=math.floor((wheelW+1)/2)
-local wheelCY=math.floor((H-4)/2)
+local wheelCY=math.floor((H+3)/2)
 local TWO_PI=2*math.pi
 local hex="0123456789abcdef"
 local buttons={}
@@ -151,7 +151,7 @@ local function colorDigit(c)
   return hex:sub(i+1,i+1)
 end
 -- Wenn Platz ist, Beschriftungen als gut lesbare Pixelbuchstaben zeichnen.
-local function bigLabel(x,y,w,h,s,fg,bg)
+local function bigLabel(x,y,w,h,s,fg,bg,maxScale)
   s=tostring(s):upper()
   local rawWidth=0
   for i=1,#s do
@@ -160,7 +160,7 @@ local function bigLabel(x,y,w,h,s,fg,bg)
     rawWidth=rawWidth+#f[1]+(i>1 and 1 or 0)
   end
   if rawWidth==0 then return false end
-  local scale=math.min(math.floor(h/5),math.floor(w/rawWidth),3)
+  local scale=math.min(math.floor(h/5),math.floor(w/rawWidth),maxScale or 3)
   if scale<1 then return false end
   local xx=x+math.floor((w-rawWidth*scale)/2)
   local yy=y+math.floor((h-5*scale)/2)
@@ -240,25 +240,20 @@ local function totalFor(kind,value)
 end
 local function field(x,y,w,h,text,bg,fg,bet,active)
   local staked=totalFor(bet.kind,bet.value)
-  -- White outlines and coloured number pockets on green felt, like the reference table.
-  rect(x,y,w,h,C.white)
+  -- Black grid lines frame the number pockets and outside bets.
+  rect(x,y,w,h,C.black)
   local ix,iy,iw,ih=x+1,y+1,w-2,h-2
   if iw>0 and ih>0 then
-    rect(ix,iy,iw,ih,C.green)
     local pocket=(bet.kind=="number" and bet.value~=0) or bet.kind=="red" or bet.kind=="black"
     local fill=pocket and bg or C.green
-    if pocket then
-      for dy=0,ih-1 do
-        local ny=ih==1 and 0 or (2*dy/(ih-1)-1)
-        local half=math.floor((iw/2)*math.sqrt(math.max(0,1-ny*ny)))
-        local left=math.max(0,math.floor(iw/2)-half)
-        local right=math.min(iw-1,math.floor((iw-1)/2)+half)
-        if right>=left then rect(ix+left,iy+dy,right-left+1,1,fill) end
-      end
-    end
-    if #text>iw then
+    rect(ix,iy,iw,ih,fill)
+    -- All numbered pockets use the same font size, including single digits.
+    local numberScale=math.min(math.floor((rowH-2)/5),math.floor((cellW-2)/7),3)
+    if bet.kind=="number" and numberScale<1 then
+      label(ix,iy+math.floor((ih-1)/2),iw,text,C.white,fill)
+    elseif #text>iw then
       label(x,y+math.floor((h-1)/2),w,text,C.white,fill)
-    elseif not bigLabel(ix,iy,iw,ih,text,C.white,fill) then
+    elseif not bigLabel(ix,iy,iw,ih,text,C.white,fill,bet.kind=="number" and numberScale or nil) then
       label(ix,iy+math.floor((ih-1)/2),iw,text,C.white,fill)
     end
   else
@@ -267,7 +262,7 @@ local function field(x,y,w,h,text,bg,fg,bet,active)
   end
   if active then buttons[#buttons+1]={x=x,y=y,w=w,h=h,action="bet",data=bet} end
   if staked>0 then
-    mon.setCursorPos(x,y); mon.setBackgroundColor(C.white); mon.setTextColor(C.black); mon.write("*")
+    mon.setCursorPos(x,y); mon.setBackgroundColor(C.black); mon.setTextColor(C.yellow); mon.write("*")
   end
 end
 local function drawBoard()
@@ -320,25 +315,6 @@ local function drawTable()
   local sub=screen=="betting" and ("Account "..(current and current.account or "-")) or (#sessions.." players signed in")
   header(title.." | "..sub.." | Bank "..CONFIG.bankServer)
   drawWheel(rotation,ballAngle,0.73)
-  local y=H-6
-  if y+2<=H then
-    rect(1,y,wheelW,math.min(H-y+1,7),C.black)
-    label(1,y,wheelW,"PLAYERS: "..#sessions,C.yellow,C.black)
-    if screen=="results" then
-      for i,p in ipairs(players) do
-        if y+i<=H then label(1,y+i,wheelW,"Player "..i..": +"..p.payout,C.white,C.black) end
-      end
-    else
-      label(1,y+1,wheelW,"Tap a field to place a chip",C.white,C.black)
-      label(1,y+2,wheelW,"Multiple bets are allowed",C.white,C.black)
-      for i=0,2 do
-        local b=bets[#bets-i]
-        if b and y+3+i<=H then
-          label(1,y+3+i,wheelW,b.label.." +"..b.amount,C.yellow,C.black)
-        end
-      end
-    end
-  end
   drawBoard()
 end
 local function nextSession()
@@ -389,7 +365,7 @@ local function drawControl()
     uButton(2,y+kh+gap,CW-2,kh,"CANCEL",C.red,C.white,"cancel")
   elseif screen=="lobby" or screen=="results" then
     local rh=math.max(1,math.floor((CH-6-3*gap)/4))
-    local left=math.floor(CW*0.46)
+    local left=CW<25 and CW-8 or math.floor(CW*0.46)
     local middle=math.floor((CW-left)/2)
     local right=CW-left-middle
     local nextPlayer=nextSession()
@@ -397,8 +373,15 @@ local function drawControl()
       local y=3+(i-1)*(rh+gap)
       local bal=(s.estimated and "~" or "")..tostring(s.balance)
       uRect(1,y,left,rh,C.black)
-      uLabel(1,y,left,"P"..i.." $"..bal,C.yellow,C.black)
-      if rh>=2 then uLabel(1,y+rh-1,left,"ID "..s.account,C.white,C.black) end
+      if screen=="results" then
+        local payout=tostring(s.lastPayout or 0)
+        local score=CW<25 and (i.."+"..payout) or ("P"..i.." PAY "..payout)
+        uLabel(1,y,left,score,C.yellow,C.black)
+        if rh>=2 then uLabel(1,y+rh-1,left,"BAL $"..bal,C.white,C.black) end
+      else
+        uLabel(1,y,left,"P"..i.." $"..bal,C.yellow,C.black)
+        if rh>=2 then uLabel(1,y+rh-1,left,"ID "..s.account,C.white,C.black) end
+      end
       if screen=="results" then
         uButton(left+1,y,middle,rh,s.decided and "STAYING" or "STAY",C.lime,C.black,not s.decided and "stay" or nil,s)
         uButton(left+middle+1,y,right,rh,"LEAVE",C.red,C.white,"leave",s)
