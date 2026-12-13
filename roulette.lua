@@ -572,6 +572,38 @@ local function nextSession()
   for _,s in ipairs(sessions) do if not s.roundBet then return s end end
   return nil
 end
+local spinGlyphs={
+  {"01111","10000","10000","01110","00001","00001","11110"},
+  {"11110","10001","10001","11110","10000","10000","10000"},
+  {"11111","00100","00100","00100","00100","00100","11111"},
+  {"10001","11001","10101","10101","10011","10001","10001"},
+}
+local function drawSpinTitle(x,y,w,h)
+  local scale=math.min(math.floor(w/23),math.floor(h/7),2)
+  if scale<1 then
+    if not microLabel(x,y,w,h,"SPIN",C.white,C.red) then
+      label(x,y+math.floor((h-1)/2),w,"SPIN",C.white,C.red)
+    end
+    return
+  end
+  local startX=x+math.floor((w-23*scale)/2)
+  local startY=y+math.floor((h-7*scale)/2)
+  for row=1,7 do
+    local pixels={}
+    for i,glyph in ipairs(spinGlyphs) do
+      if i>1 then pixels[#pixels+1]=string.rep(colorDigit(C.red),scale) end
+      for col=1,5 do
+        local color=glyph[row]:sub(col,col)=="1" and C.white or C.red
+        pixels[#pixels+1]=string.rep(colorDigit(color),scale)
+      end
+    end
+    local background=table.concat(pixels)
+    for dy=0,scale-1 do
+      mon.setCursorPos(startX,startY+(row-1)*scale+dy)
+      mon.blit(string.rep(" ",#background),string.rep(colorDigit(C.white),#background),background)
+    end
+  end
+end
 local function drawSpinButton(x,y,w,h)
   if w>=14 and h>=7 then
     -- Dark wood, brass, a dark keyline and a red enamel centre.
@@ -579,22 +611,14 @@ local function drawSpinButton(x,y,w,h)
     rect(x+1,y+1,w-2,h-2,C.orange)
     rect(x+2,y+2,w-4,h-4,C.black)
     rect(x+3,y+3,w-6,h-6,C.red)
-    local innerH=h-6
-    local hasCaption=innerH>=5
-    local titleH=innerH-(hasCaption and 1 or 0)
-    if not bigLabel(x+3,y+3,w-6,titleH,"SPIN",C.white,C.red,2) then
-      label(x+3,y+3+math.floor((titleH-1)/2),w-6,"SPIN",C.white,C.red)
-    end
-    if hasCaption then label(x+3,y+h-4,w-6,"TAP TO SPIN",C.yellow,C.red) end
+    drawSpinTitle(x+3,y+3,w-6,h-6)
     rect(x+1,y+1,1,1,C.yellow); rect(x+w-2,y+1,1,1,C.yellow)
     rect(x+1,y+h-2,1,1,C.yellow); rect(x+w-2,y+h-2,1,1,C.yellow)
   elseif w>2 and h>2 then
     -- Compact displays retain a clear brass edge and a centred label.
     rect(x,y,w,h,C.orange)
     rect(x+1,y+1,w-2,h-2,C.red)
-    if not bigLabel(x+1,y+1,w-2,h-2,"SPIN",C.white,C.red,2) then
-      label(x+1,y+math.floor((h-1)/2),w-2,"SPIN",C.white,C.red)
-    end
+    drawSpinTitle(x+1,y+1,w-2,h-2)
   else
     button(x,y,w,h,"SPIN",C.red,C.white)
   end
