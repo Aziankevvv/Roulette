@@ -110,7 +110,8 @@ local dozenY=boardY+rowH*3
 local infoY=dozenY+rowH*2
 local controlY=infoY+1
 local wheelRX=math.floor((wheelW-4)/2)
-local wheelRY=math.min(math.floor(wheelRX*0.8),math.floor((H-4)/2))
+-- Keep at least three rows beneath the wheel for its SPIN button.
+local wheelRY=math.min(math.floor(wheelRX*0.8),math.floor((H-8)/2))
 local wheelCX=math.floor((wheelW+1)/2)
 local wheelCY=math.floor((H+3)/2)
 local TWO_PI=2*math.pi
@@ -418,12 +419,12 @@ local function field(x,y,w,h,text,bg,fg,bet,active)
   rect(x,y,w,h,C.black)
   -- Shared one-character grid lines keep the layout crisp without thick gaps.
   local ix,iy,iw,ih=x+1,y+1,w-1,h-1
+  local pocket=(bet.kind=="number" and bet.value~=0) or bet.kind=="red" or bet.kind=="black"
+  local fill=pocket and bg or C.green
+  local numberScale=math.min(math.floor((rowH-1)/5),math.floor((cellW-1)/7),3)
   if iw>0 and ih>0 then
-    local pocket=(bet.kind=="number" and bet.value~=0) or bet.kind=="red" or bet.kind=="black"
-    local fill=pocket and bg or C.green
     rect(ix,iy,iw,ih,fill)
     -- All numbered pockets use the same font size, including single digits.
-    local numberScale=math.min(math.floor((rowH-1)/5),math.floor((cellW-1)/7),3)
     if bet.kind=="dozen" and iw>=12 and ih>=7 then
       label(ix,iy,iw,"DOZEN",C.yellow,fill)
       if not bigLabel(ix,iy+1,iw,ih-2,text,C.white,fill,2) then
@@ -452,8 +453,38 @@ local function field(x,y,w,h,text,bg,fg,bet,active)
     mon.setCursorPos(x,y); mon.setBackgroundColor(C.black); mon.setTextColor(C.orange); mon.write("+")
   end
   if active then buttons[#buttons+1]={x=x,y=y,w=w,h=h,action="bet",data=bet} end
-  if #chips>0 then
-    local slots=math.max(1,w-1)
+  if #chips>0 and iw>0 and ih>0 then
+    -- Place the stack inside the field, just below the main label where possible.
+    local offset=math.floor((ih-1)*0.7)
+    local textTop,textBottom
+    if bet.kind=="number" then
+      if numberScale>0 then
+        textTop=math.floor((ih-5*numberScale)/2)
+        textBottom=textTop+5*numberScale-1
+      else
+        textTop=math.floor((ih-1)/2); textBottom=textTop
+      end
+    elseif bet.kind=="dozen" and iw>=12 and ih>=7 then
+      local rawWidth=21 -- 1ST 12, 2ND 12 and 3RD 12 share the same width
+      local scale=math.min(math.floor((ih-2)/5),math.floor(iw/rawWidth),2)
+      if scale>0 then
+        textTop=1+math.floor((ih-2-5*scale)/2); textBottom=textTop+5*scale-1
+      else
+        textTop=math.floor(ih/2); textBottom=textTop
+      end
+    elseif (bet.kind=="red" or bet.kind=="black" or bet.kind=="odd") and math.floor(iw*2/19)>=1 and math.floor(ih*3/5)>=1 then
+      local scale=math.min(math.floor(iw*2/19),math.floor(ih*3/5),2)
+      local rows=math.ceil(5*scale/3)
+      textTop=math.floor((ih-rows)/2); textBottom=textTop+rows-1
+    else
+      textTop=math.floor((ih-1)/2); textBottom=textTop
+    end
+    if offset>=textTop and offset<=textBottom then
+      if textBottom+1<ih then offset=textBottom+1
+      elseif textTop>0 then offset=textTop-1 end
+    end
+    local chipY=iy+offset
+    local slots=iw
     local countText=""
     if #chips>1 then
       countText="x"..#chips
@@ -461,14 +492,23 @@ local function field(x,y,w,h,text,bg,fg,bet,active)
     end
     local shown=math.max(1,math.min(#chips,slots-#countText))
     local first=#chips-shown+1
-    for i=first,#chips do
-      local chipBg,chipFg=chipColor(chips[i])
-      mon.setCursorPos(x+1+i-first,y)
-      mon.setBackgroundColor(chipBg); mon.setTextColor(chipFg); mon.write("o")
-    end
-    if countText~="" then
-      mon.setCursorPos(x+1+shown,y)
-      mon.setBackgroundColor(C.black); mon.setTextColor(C.yellow); mon.write(countText)
+    if #chips==1 and slots>=3 then
+      local start=ix+math.floor((iw-3)/2)
+      local chipBg,chipFg=chipColor(chips[1])
+      mon.setCursorPos(start,chipY); mon.setBackgroundColor(C.lightGray); mon.write(" ")
+      mon.setCursorPos(start+1,chipY); mon.setBackgroundColor(chipBg); mon.setTextColor(chipFg); mon.write("o")
+      mon.setCursorPos(start+2,chipY); mon.setBackgroundColor(C.lightGray); mon.write(" ")
+    else
+      local start=ix+math.floor((iw-shown-#countText)/2)
+      for i=first,#chips do
+        local chipBg,chipFg=chipColor(chips[i])
+        mon.setCursorPos(start+i-first,chipY)
+        mon.setBackgroundColor(chipBg); mon.setTextColor(chipFg); mon.write("o")
+      end
+      if countText~="" then
+        mon.setCursorPos(start+shown,chipY)
+        mon.setBackgroundColor(fill); mon.setTextColor(C.yellow); mon.write(countText)
+      end
     end
   end
 end
@@ -526,6 +566,22 @@ local function drawBoard()
     end
   end
 end
+local function nextSession()
+  for _,s in ipairs(sessions) do if not s.roundBet then return s end end
+  return nil
+end
+local function drawSpinButton(x,y,w,h)
+  if w>2 and h>2 then
+    rect(x,y,w,h,C.yellow)
+    rect(x+1,y+1,w-2,h-2,C.lime)
+    if not bigLabel(x+1,y+1,w-2,h-2,"SPIN",C.black,C.lime,2) then
+      label(x+1,y+math.floor((h-1)/2),w-2,"SPIN",C.black,C.lime)
+    end
+  else
+    button(x,y,w,h,"SPIN",C.lime,C.black)
+  end
+  buttons[#buttons+1]={x=x,y=y,w=w,h=h,action="spin"}
+end
 local function drawTable()
   buttons={}
   mon.setBackgroundColor(C.green); mon.clear()
@@ -537,11 +593,11 @@ local function drawTable()
   local sub=screen=="betting" and ("Account "..(current and current.account or "-")) or (#sessions.." players signed in")
   header(title.." | "..sub.." | Bank "..CONFIG.bankServer)
   drawWheel(rotation,ballAngle,0.73)
+  if screen=="lobby" and #players>0 and not nextSession() then
+    local y=wheelCY+wheelRY+1
+    drawSpinButton(3,y,wheelW-4,H-y+1)
+  end
   drawBoard()
-end
-local function nextSession()
-  for _,s in ipairs(sessions) do if not s.roundBet then return s end end
-  return nil
 end
 local function uRect(x,y,w,h,bg)
   control.setBackgroundColor(bg)
@@ -555,16 +611,6 @@ end
 local function uButton(x,y,w,h,text,bg,fg,action,data)
   uRect(x,y,w,h,bg); uLabel(x,y+math.floor((h-1)/2),w,text,fg,bg)
   if action then uiButtons[#uiButtons+1]={x=x,y=y,w=w,h=h,action=action,data=data} end
-end
-local function uSpinButton(x,y,w,h)
-  if w>2 and h>2 then
-    uRect(x,y,w,h,C.yellow)
-    uRect(x+1,y+1,w-2,h-2,C.lime)
-    uLabel(x+1,y+math.floor((h-1)/2),w-2,"SPIN",C.black,C.lime)
-    uiButtons[#uiButtons+1]={x=x,y=y,w=w,h=h,action="spin"}
-  else
-    uButton(x,y,w,h,"SPIN",C.lime,C.black,"spin")
-  end
 end
 local function drawControl()
   uiButtons={}; control.setBackgroundColor(C.green); control.clear()
@@ -633,13 +679,13 @@ local function drawControl()
       local canAdd=mode=="multi" and #sessions<CONFIG.maxPlayers
       local canSpin=#players>0 and not nextPlayer
       if canAdd and canSpin then
-        local addW=math.floor(CW/3)
+        local addW=math.floor(CW/2)
         uButton(1,spinY,addW,spinH,CW<25 and "ADD" or "ADD CARD",C.gray,C.white,"join")
-        uSpinButton(addW+1,spinY,CW-addW,spinH)
+        uLabel(addW+1,spinY+math.floor((spinH-1)/2),CW-addW,CW<25 and "TABLE" or "SPIN ON TABLE",C.yellow,C.green)
       elseif canAdd then
         uButton(1,spinY,CW,spinH,CW<25 and "ADD" or "ADD CARD",C.gray,C.white,"join")
       elseif canSpin then
-        uSpinButton(1,spinY,CW,spinH)
+        uLabel(1,spinY+math.floor((spinH-1)/2),CW,"SPIN ON TABLE",C.yellow,C.green)
       end
     end
   elseif screen=="history" then
