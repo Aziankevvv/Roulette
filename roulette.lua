@@ -4,7 +4,7 @@ local CONFIG = {
   bankServer = 6829,
   atm = "casino_1",
   monitor = "top",
-  modem = "right",
+  modem = "back",
   speaker = nil, -- nil: ersten angeschlossenen Speaker automatisch finden
   minBet = 1,
   maxBet = 1000,
@@ -44,7 +44,15 @@ local selected, amount, result = nil, CONFIG.minBet, nil
 local status = "Feld und Einsatz waehlen"
 local restingRotation, restingBall = 0, nil
 local buttons = {}
-local bx = math.floor((W - 56) / 2) + 1
+-- Den vorhandenen Platz nutzen; alle Zahlen bleiben gleichzeitig sichtbar.
+local cellW = math.min(7, math.floor((W - 7) / 12))
+local boardW = cellW * 12 + 7
+local bx = math.floor((W - boardW) / 2) + 1
+local rowH = H >= 35 and 3 or 2
+local wheelRY = math.min(9, math.floor((H - (rowH * 3 + 9) - 4) / 2))
+local wheelRX = math.min(30, math.floor((boardW - 2) / 2))
+local wheelCX, wheelCY = bx + math.floor(boardW / 2), 2 + wheelRY
+local boardY = wheelCY + wheelRY + 2
 local function rect(x,y,w,h,bg)
   mon.setBackgroundColor(bg)
   for yy = y,y+h-1 do mon.setCursorPos(x,yy); mon.write(string.rep(" ", w)) end
@@ -73,37 +81,48 @@ local function angle(y,x)
   return -math.pi/2
 end
 local TWO_PI = 2*math.pi
+local hex = "0123456789abcdef"
+local function colorDigit(c)
+  local index = 0
+  while c > 1 do c = c / 2; index = index + 1 end
+  return hex:sub(index + 1, index + 1)
+end
 local function drawWheel(rotation, ballAngle, ballRadius)
-  local cx, cy = bx+27, 7
-  -- Zeichen sind hoeher als breit: ein Ellipsoid wirkt auf dem Monitor rund.
-  for dy=-5,5 do
-    for dx=-18,18 do
-      local r = math.sqrt((dx/18)^2 + (dy/5)^2)
-      local col
+  local cx, cy, rx, ry = wheelCX, wheelCY, wheelRX, wheelRY
+  local ballX, ballY
+  if ballAngle then
+    ballX = math.floor(math.cos(ballAngle)*rx*ballRadius+0.5)
+    ballY = math.floor(math.sin(ballAngle)*ry*ballRadius+0.5)
+  end
+  local spokes = {}
+  for i=0,3 do
+    local a = rotation + i*math.pi/2
+    local x = math.floor(math.cos(a)*rx*0.39+0.5)
+    local y = math.floor(math.sin(a)*ry*0.39+0.5)
+    spokes[y .. ":" .. x] = true
+  end
+  -- Je Zeile nur ein Monitoraufruf: die Animation bleibt auch auf grossen Monitoren fluessig.
+  for dy=-ry,ry do
+    local chars, foreground, background = {}, {}, {}
+    for dx=-rx,rx do
+      local r = math.sqrt((dx/rx)^2 + (dy/ry)^2)
+      local col, ch, fg = C.green, " ", C.white
       if r <= 1 then
         if r > 0.90 then col = C.brown
         elseif r > 0.62 then
-          local a = (angle(dy/5,dx/18) - rotation) % TWO_PI
+          local a = (angle(dy/ry,dx/rx) - rotation) % TWO_PI
           local index = math.floor(a/TWO_PI*37 + 0.5) % 37 + 1
           col = numberColor(wheel[index])
         elseif r > 0.48 then col = C.orange
         elseif r > 0.18 then col = C.brown
         else col = C.yellow end
-        mon.setCursorPos(cx+dx,cy+dy); mon.setBackgroundColor(col); mon.write(" ")
       end
+      if spokes[dy .. ":" .. dx] then col, ch, fg = C.brown, "+", C.yellow end
+      if ballX == dx and ballY == dy then col, ch, fg = C.lightGray, "o", C.white end
+      chars[#chars+1], foreground[#foreground+1], background[#background+1] = ch, colorDigit(fg), colorDigit(col)
     end
-  end
-  -- Speichen drehen sich mit dem Teller.
-  for i=0,3 do
-    local a = rotation + i*math.pi/2
-    local x = cx + math.floor(math.cos(a)*7+0.5)
-    local y = cy + math.floor(math.sin(a)*2+0.5)
-    mon.setCursorPos(x,y); mon.setBackgroundColor(C.brown); mon.setTextColor(C.yellow); mon.write("+")
-  end
-  if ballAngle then
-    local x = cx + math.floor(math.cos(ballAngle)*18*ballRadius+0.5)
-    local y = cy + math.floor(math.sin(ballAngle)*5*ballRadius+0.5)
-    mon.setCursorPos(x,y); mon.setBackgroundColor(C.lightGray); mon.setTextColor(C.white); mon.write("o")
+    mon.setCursorPos(cx-rx,cy+dy)
+    mon.blit(table.concat(chars),table.concat(foreground),table.concat(background))
   end
 end
 
@@ -114,19 +133,20 @@ local function draw(rotation, ballAngle, ballRadius)
   label(1,1,W," R O U L E T T E   |   EUROPEAN   |   0 - 36 ",C.yellow,C.black)
   if rotation == nil then rotation, ballAngle, ballRadius = restingRotation, restingBall, 0.73 end
   drawWheel(rotation, ballAngle, ballRadius or 0.82)
-  local x, y = bx, 14
-  button(x,y,3,6,"0",C.lime,C.black,{kind="number",value=0,label="0"})
+  local x, y = bx, boardY
+  button(x,y,3,rowH*3,"0",C.lime,C.black,{kind="number",value=0,label="0"})
   for row=1,3 do
     for col=1,12 do
       local n=(col-1)*3+(4-row)
-      button(x+3+(col-1)*4,y+(row-1)*2,4,2,tostring(n),numberColor(n),C.white,
+      button(x+3+(col-1)*cellW,y+(row-1)*rowH,cellW,rowH,tostring(n),numberColor(n),C.white,
         {kind="number",value=n,label=tostring(n)})
     end
-    button(x+51,y+(row-1)*2,5,2,"2:1",C.gray,C.white,
+    button(x+3+12*cellW,y+(row-1)*rowH,4,rowH,"2:1",C.gray,C.white,
       {kind="column",value=4-row,label="Kolonne " .. (4-row)})
   end
+  local dozenY = y + rowH*3
   for d=1,3 do
-    button(x+3+(d-1)*16,20,16,2,({"1-12","13-24","25-36"})[d],C.gray,C.white,
+    button(x+3+(d-1)*4*cellW,dozenY,4*cellW,2,({"1-12","13-24","25-36"})[d],C.gray,C.white,
       {kind="dozen",value=d,label="Dutzend " .. d})
   end
   local outside = {
@@ -134,21 +154,23 @@ local function draw(rotation, ballAngle, ballRadius)
     {"SCHWARZ","black",C.black}, {"UNGERADE","odd",C.gray}, {"19-36","high",C.gray},
   }
   for i,v in ipairs(outside) do
-    button(x+3+(i-1)*8,22,8,2,v[1],v[3],C.white,{kind=v[2],label=v[1]})
+    button(x+3+(i-1)*2*cellW,dozenY+2,2*cellW,2,v[1],v[3],C.white,{kind=v[2],label=v[1]})
   end
   local betText = selected and selected.label or "kein Feld"
-  rect(x,24,56,1,C.black)
-  label(x,24,56,"WAHL: " .. betText .. " | EINSATZ: " .. amount,C.yellow,C.black)
-  button(x,25,8,2,"-10",C.gray,C.white,{kind="amount",value=-10})
-  button(x+8,25,8,2,"-1",C.gray,C.white,{kind="amount",value=-1})
-  button(x+16,25,8,2,"+1",C.gray,C.white,{kind="amount",value=1})
-  button(x+24,25,8,2,"+10",C.gray,C.white,{kind="amount",value=10})
-  button(x+33,25,23,2,"DREHEN",C.lime,C.black,{kind="spin"})
-  rect(x,27,56,2,C.black)
-  label(x,27,56,status,C.white,C.black)
+  local infoY = dozenY + 4
+  rect(x,infoY,boardW,1,C.black)
+  label(x,infoY,boardW,"WAHL: " .. betText .. " | EINSATZ: " .. amount,C.yellow,C.black)
+  local controlW = math.floor(boardW / 7)
+  button(x,infoY+1,controlW,2,"-10",C.gray,C.white,{kind="amount",value=-10})
+  button(x+controlW,infoY+1,controlW,2,"-1",C.gray,C.white,{kind="amount",value=-1})
+  button(x+2*controlW,infoY+1,controlW,2,"+1",C.gray,C.white,{kind="amount",value=1})
+  button(x+3*controlW,infoY+1,controlW,2,"+10",C.gray,C.white,{kind="amount",value=10})
+  button(x+4*controlW+1,infoY+1,boardW-4*controlW-1,2,"DREHEN",C.lime,C.black,{kind="spin"})
+  rect(x,infoY+3,boardW,2,C.black)
+  label(x,infoY+3,boardW,status,C.white,C.black)
   if result ~= nil then
     local colorName = result == 0 and "GRUEN" or (red[result] and "ROT" or "SCHWARZ")
-    label(x,28,56,"LETZTE ZAHL: " .. result .. " " .. colorName,C.yellow,C.black)
+    label(x,infoY+4,boardW,"LETZTE ZAHL: " .. result .. " " .. colorName,C.yellow,C.black)
   end
 end
 
@@ -225,8 +247,12 @@ local function play()
   journal("EINSATZ ABGEBUCHT, RUNDE NOCH NICHT ABGERECHNET",account,selected,amount)
   local index=math.random(1,37)
   local target=wheel[index]
+  local winning,multiplier=wins(selected,target)
+  journal("ERGEBNIS FESTGELEGT, AUSZAHLUNG NOCH NICHT GESENDET",account,selected,amount,
+    "Ergebnis: " .. target .. "; Auszahlung inklusive Einsatz: " .. (winning and amount*multiplier or 0))
   local finalRotation=0
   status="Keine weiteren Einsaetze!"
+  draw()
   sound("bass",0.8,5)
   for frame=1,90 do
     local t=frame/90
@@ -238,13 +264,12 @@ local function play()
       local delta=(targetAngle-ballAngle+math.pi)%TWO_PI-math.pi
       ballAngle=ballAngle+delta*(frame-72)/18
     end
-    draw(finalRotation,ballAngle,0.83-0.10*t)
+    drawWheel(finalRotation,ballAngle,0.83-0.10*t)
     if frame%3==0 then sound("hat",0.35,math.floor(10+8*t)) end
     sleep(0.05 + 0.09*t*t)
   end
   result=target
   restingRotation, restingBall = finalRotation, finalRotation+(index-1)*TWO_PI/37
-  local winning,multiplier=wins(selected,target)
   if winning then
     local payout=amount*multiplier
     journal("AUSZAHLUNG GESENDET ODER VORBEREITET",account,selected,amount,
