@@ -11,6 +11,7 @@ local CONFIG = {
   maxPlayers = 4,
   bankTimeout = 8,
   journal = "roulette_offen.txt",
+  history = "roulette_results.txt",
 }
 
 local C = colors
@@ -40,6 +41,14 @@ if peripheral.getType(CONFIG.modem) ~= "modem" then
   error("Modem missing at " .. CONFIG.modem, 0)
 end
 mon.setTextScale(0.5)
+-- Dark felt, warm brass and muted casino-red for the main table only.
+if mon.setPaletteColor then
+  pcall(mon.setPaletteColor,C.green,0x19593C)
+  pcall(mon.setPaletteColor,C.red,0xB62D3D)
+  pcall(mon.setPaletteColor,C.brown,0x65402D)
+  pcall(mon.setPaletteColor,C.orange,0xC79442)
+  pcall(mon.setPaletteColor,C.yellow,0xE7C879)
+end
 local W,H = mon.getSize()
 if W < 90 or H < 28 then
   error("Game monitor too small: minimum 90 x 28 at 0.5, found " .. W .. " x " .. H, 0)
@@ -83,13 +92,12 @@ local cellW=math.floor((W-wheelW-2)/14)
 local zeroW,columnW=cellW,cellW
 local boardW=cellW*12+zeroW+columnW
 local bx=wheelW+2+math.floor((W-wheelW-1-boardW)/2)
-local rowH=math.max(2,math.floor((H-6)/6))
+local rowH=math.max(2,math.floor((H-4)/6))
 local controlH=rowH
 local boardY=4
 local dozenY=boardY+rowH*3
 local infoY=dozenY+rowH*2
 local controlY=infoY+1
-local statusY=controlY+controlH
 local wheelRX=math.floor((wheelW-4)/2)
 local wheelRY=math.min(math.floor(wheelRX*0.8),math.floor((H-4)/2))
 local wheelCX=math.floor((wheelW+1)/2)
@@ -110,6 +118,10 @@ local status="Choose a game mode"
 local input=""
 local account=nil -- Konto der gerade ausgeworfenen Karte, bis die Anmeldung beendet ist
 local result=nil
+local history={}
+local historyPage=1
+local returnScreen=nil
+local historyWriteFailed=false
 local rotation,ballAngle=0,nil
 
 local function rect(x,y,w,h,bg)
@@ -181,6 +193,51 @@ local function bigLabel(x,y,w,h,s,fg,bg,maxScale)
   end
   return true
 end
+-- ComputerCraft's 2x3 drawing characters allow a compact, matching 3x5 font.
+local function microLabel(x,y,w,h,s,fg,bg)
+  s=tostring(s):upper()
+  local pixels={}
+  local rawWidth=0
+  for i=1,#s do
+    local glyph=font[s:sub(i,i)]
+    if not glyph then return false end
+    if i>1 then rawWidth=rawWidth+1 end
+    for row=1,5 do
+      pixels[row]=pixels[row] or {}
+      for col=1,#glyph[row] do pixels[row][rawWidth+col]=glyph[row]:sub(col,col)=="1" end
+    end
+    rawWidth=rawWidth+#glyph[1]
+  end
+  -- BLACK is the widest of RED, BLACK and ODD: use its width for all three.
+  local scale=math.min(math.floor(w*2/19),math.floor(h*3/5),2)
+  if scale<1 then return false end
+  local cols=math.ceil(rawWidth*scale/2)
+  local rows=math.ceil(5*scale/3)
+  local xx=x+math.floor((w-cols)/2)
+  local yy=y+math.floor((h-rows)/2)
+  local function at(px,py)
+    if px>rawWidth*scale or py>5*scale then return false end
+    return pixels[math.floor((py-1)/scale)+1][math.floor((px-1)/scale)+1] or false
+  end
+  for row=1,rows do
+    local chars,foreground,background={},{},{}
+    for col=1,cols do
+      local points={}
+      for py=1,3 do for px=1,2 do
+        points[#points+1]=at((col-1)*2+px,(row-1)*3+py)
+      end end
+      local mask=0
+      for i=1,5 do if points[i] then mask=mask+2^(i-1) end end
+      local inverted=points[6]
+      chars[#chars+1]=string.char(128+(inverted and (31-mask) or mask))
+      foreground[#foreground+1]=colorDigit(inverted and bg or fg)
+      background[#background+1]=colorDigit(inverted and fg or bg)
+    end
+    mon.setCursorPos(xx,yy+row-1)
+    mon.blit(table.concat(chars),table.concat(foreground),table.concat(background))
+  end
+  return true
+end
 local function button(x,y,w,h,s,bg,fg,action,data)
   rect(x,y,w,h,bg)
   if not bigLabel(x,y,w,h,s,fg,bg) then label(x,y+math.floor((h-1)/2),w,s,fg,bg) end
@@ -206,6 +263,36 @@ local function drawWheel(rot,ball,radius)
     local a=rot+i*math.pi/2
     spokes[math.floor(math.sin(a)*wheelRY*0.39+0.5)..":"..math.floor(math.cos(a)*wheelRX*0.39+0.5)]=true
   end
+  -- Labels follow the actual European sequence and rotate together with the wheel.
+  -- Tightly packed labels are omitted rather than overlapping on small monitors.
+  local labels,occupied={},{}
+  local order={}
+  if result~=nil and ball and screen~="spinning" then
+    for i,n in ipairs(wheel) do if n==result then order[#order+1]=i; break end end
+  end
+  for i=1,#wheel do if i~=order[1] then order[#order+1]=i end end
+  for _,i in ipairs(order) do
+    local n=wheel[i]
+    local text=tostring(n)
+    local a=rot+(i-1)*TWO_PI/37
+    local radii=(result==n and ball and screen~="spinning") and {0.62,0.84,0.75} or {0.75,0.84}
+    for _,r in ipairs(radii) do
+      local dx=math.floor(math.cos(a)*wheelRX*r-(#text-1)/2+0.5)
+      local dy=math.floor(math.sin(a)*wheelRY*r+0.5)
+      local available=true
+      for j=0,#text-1 do
+        local key=dy..":"..(dx+j)
+        if math.abs(dx+j)>wheelRX or math.abs(dy)>wheelRY or occupied[key] or (px==dx+j and py==dy) then available=false end
+      end
+      if available then
+        for j=1,#text do
+          local key=dy..":"..(dx+j-1)
+          labels[key]={text:sub(j,j),numberColor(n)}; occupied[key]=true
+        end
+        break
+      end
+    end
+  end
   for dy=-wheelRY,wheelRY do
     local chars,fgs,bgs={},{},{}
     for dx=-wheelRX,wheelRX do
@@ -221,11 +308,17 @@ local function drawWheel(rot,ball,radius)
         else bg=C.yellow end
       end
       if spokes[dy..":"..dx] then bg,ch,fg=C.brown,"+",C.yellow end
+      local slot=labels[dy..":"..dx]
+      if slot then bg,ch,fg=slot[2],slot[1],C.white end
       if px==dx and py==dy then bg,ch,fg=C.lightGray,"o",C.white end
       chars[#chars+1],fgs[#fgs+1],bgs[#bgs+1]=ch,digit(fg),digit(bg)
     end
     mon.setCursorPos(wheelCX-wheelRX,wheelCY+dy)
     mon.blit(table.concat(chars),table.concat(fgs),table.concat(bgs))
+  end
+  if result~=nil and ball and screen~="spinning" then
+    local text=tostring(result)
+    label(wheelCX-2,wheelCY,5,text,C.black,C.yellow)
   end
 end
 local function header(s)
@@ -242,14 +335,28 @@ local function field(x,y,w,h,text,bg,fg,bet,active)
   local staked=totalFor(bet.kind,bet.value)
   -- Black grid lines frame the number pockets and outside bets.
   rect(x,y,w,h,C.black)
-  local ix,iy,iw,ih=x+1,y+1,w-2,h-2
+  -- Shared one-character grid lines keep the layout crisp without thick gaps.
+  local ix,iy,iw,ih=x+1,y+1,w-1,h-1
   if iw>0 and ih>0 then
     local pocket=(bet.kind=="number" and bet.value~=0) or bet.kind=="red" or bet.kind=="black"
     local fill=pocket and bg or C.green
     rect(ix,iy,iw,ih,fill)
     -- All numbered pockets use the same font size, including single digits.
-    local numberScale=math.min(math.floor((rowH-2)/5),math.floor((cellW-2)/7),3)
-    if bet.kind=="number" and numberScale<1 then
+    local numberScale=math.min(math.floor((rowH-1)/5),math.floor((cellW-1)/7),3)
+    if bet.kind=="dozen" and iw>=12 and ih>=7 then
+      label(ix,iy,iw,"DOZEN",C.yellow,fill)
+      if not bigLabel(ix,iy+1,iw,ih-2,text,C.white,fill,2) then
+        label(ix,iy+math.floor(ih/2),iw,text,C.white,fill)
+      end
+      label(ix,iy+ih-1,iw,"PAYS 2:1",C.yellow,fill)
+    elseif bet.kind=="red" or bet.kind=="black" or bet.kind=="odd" or bet.kind=="even" or bet.kind=="low" or bet.kind=="high" then
+      if ih>=5 and iw>=5 then label(ix,iy,iw,"- -",C.yellow,fill) end
+      if (bet.kind=="red" or bet.kind=="black" or bet.kind=="odd") and microLabel(ix,iy,iw,ih,text,C.white,fill) then
+        -- The three labels use the same compact font and size.
+      else
+        label(ix,iy+math.floor((ih-1)/2),iw,text,C.white,fill)
+      end
+    elseif bet.kind=="number" and numberScale<1 then
       label(ix,iy+math.floor((ih-1)/2),iw,text,C.white,fill)
     elseif #text>iw then
       label(x,y+math.floor((h-1)/2),w,text,C.white,fill)
@@ -259,6 +366,9 @@ local function field(x,y,w,h,text,bg,fg,bet,active)
   else
     rect(x,y,w,h,bg)
     label(x,y+math.floor((h-1)/2),w,text,fg,bg)
+  end
+  if bet.kind~="number" and w>3 and h>2 then
+    mon.setCursorPos(x,y); mon.setBackgroundColor(C.black); mon.setTextColor(C.orange); mon.write("+")
   end
   if active then buttons[#buttons+1]={x=x,y=y,w=w,h=h,action="bet",data=bet} end
   if staked>0 then
@@ -289,6 +399,7 @@ local function drawBoard()
     field(x+zeroW+(i-1)*2*cellW,dozenY+rowH,2*cellW,rowH,v[1],v[3],C.white,
       {kind=v[2],label=v[1]},active)
   end
+  if x+boardW<=W then rect(x+boardW,y,1,infoY-y,C.black) end
   rect(x,infoY,boardW,1,C.black)
   local balance=current and ((current.estimated and "~" or "")..tostring(current.balance)) or "-"
   label(x,infoY,boardW,"BALANCE: "..balance.." | CHIP: "..chip.." | BET: "..total,C.yellow,C.black)
@@ -301,16 +412,13 @@ local function drawBoard()
     button(x+4*n,controlY,n+1,controlH,"UNDO",C.orange,C.black,"undo")
     button(x+5*n+1,controlY,boardW-5*n-1,controlH,"CONFIRM",C.lime,C.black,"submit")
   end
-  rect(x,statusY,boardW,2,C.black)
-  label(x,statusY,boardW,status,C.white,C.black)
-  if result~=nil and screen~="spinning" then
-    local col=result==0 and "GREEN" or (red[result] and "RED" or "BLACK")
-    label(x,statusY+1,boardW,"RESULT: "..result.." "..col,C.yellow,C.black)
-  end
 end
 local function drawTable()
   buttons={}
   mon.setBackgroundColor(C.green); mon.clear()
+  -- A slim brass rail frames the darker felt without covering touch targets.
+  rect(1,3,1,H-2,C.orange)
+  rect(W,3,1,H-2,C.orange)
   local title=mode=="multi" and "MULTIPLAYER" or (mode=="single" and "SINGLE PLAYER" or "WELCOME")
   local sub=screen=="betting" and ("Account "..(current and current.account or "-")) or (#sessions.." players signed in")
   header(title.." | "..sub.." | Bank "..CONFIG.bankServer)
@@ -364,7 +472,7 @@ local function drawControl()
     uButton(2+2*kw,y,kw-1,kh,"OK",C.lime,C.black,"confirm")
     uButton(2,y+kh+gap,CW-2,kh,"CANCEL",C.red,C.white,"cancel")
   elseif screen=="lobby" or screen=="results" then
-    local rh=math.max(1,math.floor((CH-6-3*gap)/4))
+    local rh=math.max(1,math.floor((CH-5-3*gap-actionH)/4))
     local left=CW<25 and CW-8 or math.floor(CW*0.46)
     local middle=math.floor((CW-left)/2)
     local right=CW-left-middle
@@ -397,6 +505,25 @@ local function drawControl()
       if mode=="multi" and #sessions<CONFIG.maxPlayers then uButton(1,y,w,actionH,CW<25 and "ADD" or "ADD CARD",C.gray,C.white,"join") end
       if #players>0 and not nextPlayer then uButton(w+1,y,CW-w,actionH,"SPIN",C.lime,C.black,"spin") end
     end
+  elseif screen=="history" then
+    local pageSize=math.max(1,CH-6)
+    local pageCount=math.max(1,math.ceil(#history/pageSize))
+    historyPage=math.max(1,math.min(historyPage,pageCount))
+    uLabel(1,2,CW,"RESULTS "..historyPage.."/"..pageCount,C.yellow,C.green)
+    local first=#history-(historyPage-1)*pageSize
+    if first==0 then uLabel(1,3,CW,"NO RESULTS YET",C.white,C.green) end
+    for row=1,pageSize do
+      local index=first-row+1
+      if index<1 then break end
+      local n=history[index]
+      local col=n==0 and "GREEN" or (red[n] and "RED" or "BLACK")
+      uRect(1,row+2,CW,1,numberColor(n))
+      uLabel(1,row+2,CW,"#"..index.."  "..n.." "..col,C.white,numberColor(n))
+    end
+    local half=math.floor(CW/2)
+    uButton(1,CH-3,half,1,"NEWER",C.gray,C.white,historyPage>1 and "history_newer" or nil)
+    uButton(half+1,CH-3,CW-half,1,"OLDER",C.gray,C.white,historyPage<pageCount and "history_older" or nil)
+    uButton(1,CH-1,CW,1,"BACK",C.orange,C.black,"history_close")
   elseif screen=="betting" then
     uLabel(1,3,CW,"ACCOUNT "..(current and current.account or "-"),C.yellow,C.green)
     uLabel(1,4,CW,"BALANCE: "..(current and current.balance or "-"),C.white,C.green)
@@ -404,6 +531,12 @@ local function drawControl()
     uButton(2,CH-2-actionH,CW-2,actionH,CW<25 and "BACK" or "BACK TO PLAYERS",C.gray,C.white,"lobby")
   else
     uLabel(1,math.floor(CH/2),CW,screen=="spinning" and "WHEEL SPINNING" or "GAME PAUSED",C.yellow,C.green)
+  end
+  if screen=="menu" or screen=="lobby" or screen=="results" or screen=="betting" then
+    uButton(1,CH-2,CW,1,"RESULT HISTORY",C.gray,C.white,"history")
+    local last=history[#history]
+    local col=last and (last==0 and "GREEN" or (red[last] and "RED" or "BLACK")) or ""
+    uLabel(1,CH-1,CW,last and ("LAST: "..last.." "..col) or "NO RESULTS YET",C.yellow,C.green)
   end
   uRect(1,CH,CW,1,C.black); uLabel(1,CH,CW,status,C.white,C.black)
 end
@@ -430,6 +563,28 @@ local function journal(phase)
   f.close()
 end
 local function clearJournal() if fs.exists(CONFIG.journal) then fs.delete(CONFIG.journal) end end
+local function loadHistory()
+  if not fs.exists(CONFIG.history) then return end
+  local ok=pcall(function()
+    local file=assert(fs.open(CONFIG.history,"r"))
+    while true do
+      local line=file.readLine()
+      if not line then break end
+      local n=tonumber(line)
+      if n and n>=0 and n<=36 and n==math.floor(n) then history[#history+1]=n end
+    end
+    file.close()
+  end)
+  if not ok then historyWriteFailed=true; status="Could not read result history." end
+end
+local function recordResult(n)
+  history[#history+1]=n
+  local ok=pcall(function()
+    local file=assert(fs.open(CONFIG.history,"a"))
+    file.writeLine(tostring(n)); file.close()
+  end)
+  if not ok then historyWriteFailed=true end
+end
 local function halt(message)
   status=message.." - CHECK JOURNAL"
   screen="blocked"; draw()
@@ -522,6 +677,7 @@ local function spin()
     p.pin=nil
   end
   clearJournal()
+  recordResult(result)
   for _,s in ipairs(sessions) do
     s.lastPayout=0
     for _,p in ipairs(players) do if p.session==s then s.lastPayout=p.payout end end
@@ -530,7 +686,7 @@ local function spin()
     if ok==true and tonumber(res) then s.balance=tonumber(res); s.estimated=false
     else s.estimated=true end
   end
-  screen="results"; status="Each player chooses STAY or LEAVE."
+  screen="results"; status=historyWriteFailed and "History save failed; current results are in memory." or "Each player chooses STAY or LEAVE."
   sound("bell",1,14)
 end
 local function reset()
@@ -573,6 +729,7 @@ local function finishDecisions()
     status="Next round: select the next player or add a card."
   end
 end
+loadHistory()
 math.randomseed((os.epoch and os.epoch("utc") or math.floor(os.clock()*1000))%2147483647)
 draw()
 while true do
@@ -608,6 +765,10 @@ while true do
           if #input~=5 then status="PIN must contain 5 digits"
           else local pin=input; input=""; login(pin); pin=nil end
         elseif a=="join" then waitForCard()
+        elseif a=="history" then returnScreen=screen; screen="history"; historyPage=1
+        elseif a=="history_newer" then historyPage=math.max(1,historyPage-1)
+        elseif a=="history_older" then historyPage=historyPage+1
+        elseif a=="history_close" then screen=returnScreen or "menu"; returnScreen=nil
         elseif a=="select" then
           if d==nextSession() then
             current=d; bets={}; total=0; screen="betting"
