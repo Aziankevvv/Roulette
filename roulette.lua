@@ -7,7 +7,6 @@ local CONFIG = {
   modem = "back",
   speaker = nil, -- nil: angeschlossenen Speaker automatisch suchen
   minChip = 100,
-  maxChip = 5000,
   maxPlayers = 4,
   bankTimeout = 8,
   journal = "roulette_offen.txt",
@@ -504,7 +503,6 @@ local function drawBoard()
   rect(x,infoY,boardW,1,C.black)
   local balance=current and ((current.estimated and "~" or "")..tostring(current.balance)) or "-"
   label(x,infoY,boardW,"BALANCE: "..balance.." | CHIP: "..chip.." | BET: "..total,C.yellow,C.black)
-  local n=math.floor(boardW/7)
   if screen=="betting" then
     local chipH=math.max(1,math.floor(controlH/2))
     local adjustH=controlH-chipH
@@ -517,14 +515,13 @@ local function drawBoard()
       betControl(start,controlY,width,chipH,tostring(value),bg,fg,"chip_preset",value,chip==value)
     end
     local controls={
-      {"-100",C.red,C.white,"chip",-100}, {"+50",C.gray,C.white,"chip",50},
-      {"+100",C.gray,C.white,"chip",100}, {"+1000",C.gray,C.white,"chip",1000},
       {"CLR 100",C.brown,C.white,"chip_reset"}, {"UNDO",C.orange,C.black,"undo"},
       {"CONFIRM",C.lime,C.black,"submit"},
     }
+    local n=math.floor(boardW/#controls)
     for i,c in ipairs(controls) do
       local start=x+(i-1)*n
-      local width=i==#controls and (boardW-6*n) or (n-1)
+      local width=i==#controls and (boardW-(#controls-1)*n) or (n-1)
       betControl(start,controlY+chipH,width,adjustH,c[1],c[2],c[3],c[4],c[5])
     end
   end
@@ -905,7 +902,7 @@ while true do
       if x>=b.x and x<b.x+b.w and y>=b.y and y<b.y+b.h then
         sound("hat",0.4,15)
         local a,d=b.action,b.data
-        if side==CONFIG.monitor and (a=="chip" or a=="chip_preset" or a=="chip_reset" or a=="undo" or a=="submit") then
+        if side==CONFIG.monitor and (a=="chip_preset" or a=="chip_reset" or a=="undo" or a=="submit") then
           pressedKey=a..":"..tostring(d)
           pressedTimer=os.startTimer(0.7)
         end
@@ -916,9 +913,6 @@ while true do
             local stack=chipsFor(d.kind,d.value)
             status="Bet: "..d.label.." +"..chip.." | "..#stack.." chips"
           else status="Amount exceeds safe numeric precision." end
-        elseif a=="chip" then
-          chip=math.max(CONFIG.minChip,math.min(CONFIG.maxChip,chip+d))
-          status=chip==CONFIG.maxChip and d>0 and "Max chip: 5000; place multiple chips." or "Chip value: "..chip
         elseif a=="chip_preset" then
           chip=d; status="Chip value: "..chip
         elseif a=="chip_reset" then chip=CONFIG.minChip; status="Chip value reset to 100."
