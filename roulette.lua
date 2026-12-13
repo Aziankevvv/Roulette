@@ -42,12 +42,15 @@ if peripheral.getType(CONFIG.modem) ~= "modem" then
 end
 mon.setTextScale(0.5)
 -- Dark felt, warm brass and muted casino-red for the main table only.
+local feltSpeckColor=C.brown
 if mon.setPaletteColor then
   pcall(mon.setPaletteColor,C.green,0x19593C)
   pcall(mon.setPaletteColor,C.red,0xB62D3D)
   pcall(mon.setPaletteColor,C.brown,0x65402D)
   pcall(mon.setPaletteColor,C.orange,0xC79442)
   pcall(mon.setPaletteColor,C.yellow,0xE7C879)
+  -- Cyan is unused by the table; repurpose it as a subtle second felt shade.
+  if pcall(mon.setPaletteColor,C.cyan,0x226648) then feltSpeckColor=C.cyan end
 end
 local W,H = mon.getSize()
 if W < 90 or H < 28 then
@@ -61,6 +64,15 @@ local speaker = CONFIG.speaker and peripheral.wrap(CONFIG.speaker) or nil
 if not speaker and peripheral.find then speaker=peripheral.find("speaker") end
 local function sound(instrument,volume,pitch)
   if speaker then pcall(speaker.playNote,instrument,volume,pitch) end
+end
+local function ballSound(tick,pitch)
+  if not speaker then return end
+  if speaker.playSound then
+    local ok,played=pcall(speaker.playSound,"block.stone.hit",0.35,pitch)
+    if not ok or played==false then sound("hat",0.5,tick) end
+  else
+    sound("hat",0.5,tick)
+  end
 end
 
 local wheel = {0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,20,14,31,9,22,18,29,7,28,12,35,3,26}
@@ -114,7 +126,7 @@ local total=0
 local chip=CONFIG.minChip
 local mode=nil
 local screen="menu"
-local status="Choose a game mode"
+local status=speaker and "Choose a game mode" or "Connect a Speaker for sound"
 local input=""
 local account=nil -- Konto der gerade ausgeworfenen Karte, bis die Anmeldung beendet ist
 local result=nil
@@ -122,7 +134,7 @@ local history={}
 local historyPage=1
 local returnScreen=nil
 local historyWriteFailed=false
-local rotation,ballAngle=0,nil
+local rotation,ballAngle=0,0
 
 local function rect(x,y,w,h,bg)
   if w<=0 or h<=0 then return end
@@ -161,6 +173,28 @@ local function colorDigit(c)
   local i=0
   while c>1 do c=c/2; i=i+1 end
   return hex:sub(i+1,i+1)
+end
+-- A deterministic two-colour 2D felt texture, using ComputerCraft's 2x3 pixels.
+local function feltDot(x,y)
+  local v=(x*73+y*131+x*y*17)%97
+  if v==0 then return string.char(129) end
+  if v==1 then return string.char(130) end
+  if v==2 then return string.char(136) end
+  return " "
+end
+local feltRows={}
+local function drawFelt()
+  local fg=string.rep(colorDigit(feltSpeckColor),W)
+  local bg=string.rep(colorDigit(C.green),W)
+  for y=3,H do
+    if not feltRows[y] then
+      local chars={}
+      for x=1,W do chars[x]=feltDot(x,y) end
+      feltRows[y]=table.concat(chars)
+    end
+    mon.setCursorPos(1,y)
+    mon.blit(feltRows[y],fg,bg)
+  end
 end
 -- Wenn Platz ist, Beschriftungen als gut lesbare Pixelbuchstaben zeichnen.
 local function bigLabel(x,y,w,h,s,fg,bg,maxScale)
@@ -275,14 +309,14 @@ local function drawWheel(rot,ball,radius)
     local n=wheel[i]
     local text=tostring(n)
     local a=rot+(i-1)*TWO_PI/37
-    local radii=(result==n and ball and screen~="spinning") and {0.62,0.84,0.75} or {0.75,0.84}
+    local radii=(result==n and ball and screen~="spinning") and {0.62,0.84,0.75,0.48,0.97} or {0.75,0.84}
     for _,r in ipairs(radii) do
       local dx=math.floor(math.cos(a)*wheelRX*r-(#text-1)/2+0.5)
       local dy=math.floor(math.sin(a)*wheelRY*r+0.5)
       local available=true
       for j=0,#text-1 do
         local key=dy..":"..(dx+j)
-        if math.abs(dx+j)>wheelRX or math.abs(dy)>wheelRY or occupied[key] or (px==dx+j and py==dy) then available=false end
+        if math.abs(dx+j)>wheelRX or math.abs(dy)>wheelRY or occupied[key] or (px and py==dy and math.abs(px-(dx+j))<=1) then available=false end
       end
       if available then
         for j=1,#text do
@@ -306,11 +340,18 @@ local function drawWheel(rot,ball,radius)
         elseif r>0.48 then bg=C.orange
         elseif r>0.18 then bg=C.brown
         else bg=C.yellow end
+      else
+        ch=feltDot(wheelCX+dx,wheelCY+dy)
+        fg=feltSpeckColor
       end
       if spokes[dy..":"..dx] then bg,ch,fg=C.brown,"+",C.yellow end
       local slot=labels[dy..":"..dx]
       if slot then bg,ch,fg=slot[2],slot[1],C.white end
-      if px==dx and py==dy then bg,ch,fg=C.lightGray,"o",C.white end
+      -- A bright, three-character ball is visible before, during and after a spin.
+      if px and py==dy and math.abs(px-dx)<=1 then
+        bg,fg=C.white,C.black
+        ch=px==dx and "o" or " "
+      end
       chars[#chars+1],fgs[#fgs+1],bgs[#bgs+1]=ch,digit(fg),digit(bg)
     end
     mon.setCursorPos(wheelCX-wheelRX,wheelCY+dy)
@@ -416,6 +457,7 @@ end
 local function drawTable()
   buttons={}
   mon.setBackgroundColor(C.green); mon.clear()
+  drawFelt()
   -- A slim brass rail frames the darker felt without covering touch targets.
   rect(1,3,1,H-2,C.orange)
   rect(W,3,1,H-2,C.orange)
@@ -659,7 +701,11 @@ local function spin()
       a=a+((target-a+math.pi)%TWO_PI-math.pi)*(frame-72)/18
     end
     drawWheel(rotation,a,0.83-0.10*t)
-    if frame%3==0 then sound("hat",0.35,math.floor(10+8*t)) end
+    local beat=t<0.7 and 3 or 5
+    if frame%beat==0 then
+      sound("hat",0.5,math.floor(12+6*t))
+      ballSound(math.floor(12+6*t),1.6-0.45*t)
+    end
     sleep(0.05+0.09*t*t)
   end
   ballAngle=rotation+(index-1)*TWO_PI/37
@@ -692,7 +738,8 @@ end
 local function reset()
   for _,s in ipairs(sessions) do s.pin=nil end
   players={}; sessions={}; current=nil; bets={}; total=0; chip=CONFIG.minChip; mode=nil; screen="menu"
-  status="Choose a game mode"; input=""; account=nil; result=nil; rotation=0; ballAngle=nil
+  status=speaker and "Choose a game mode" or "Connect a Speaker for sound"
+  input=""; account=nil; result=nil; rotation=0; ballAngle=0
 end
 local function cardInserted(side)
   if screen~="waiting" or peripheral.getType(side)~="drive" then return end
