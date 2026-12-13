@@ -178,11 +178,13 @@ local function colorDigit(c)
   while c>1 do c=c/2; i=i+1 end
   return hex:sub(i+1,i+1)
 end
--- A deterministic two-colour 2D felt texture, using ComputerCraft's 2x3 pixels.
+-- A subtle woven diamond pattern using ComputerCraft's 2x3 drawing pixels.
 local function feltDot(x,y)
   local v=(x*73+y*131+x*y*17)%97
-  if v==0 then return string.char(129) end
-  if v==1 then return string.char(130) end
+  local diagonalA=(x+2*y)%23
+  local diagonalB=(x-2*y)%23
+  if diagonalA==0 then return string.char(129) end
+  if diagonalB==0 then return string.char(130) end
   if v==2 then return string.char(136) end
   return " "
 end
@@ -571,14 +573,30 @@ local function nextSession()
   return nil
 end
 local function drawSpinButton(x,y,w,h)
-  if w>2 and h>2 then
-    rect(x,y,w,h,C.yellow)
-    rect(x+1,y+1,w-2,h-2,C.lime)
-    if not bigLabel(x+1,y+1,w-2,h-2,"SPIN",C.black,C.lime,2) then
-      label(x+1,y+math.floor((h-1)/2),w-2,"SPIN",C.black,C.lime)
+  if w>=14 and h>=7 then
+    -- Dark wood, brass, a dark keyline and a red enamel centre.
+    rect(x,y,w,h,C.brown)
+    rect(x+1,y+1,w-2,h-2,C.orange)
+    rect(x+2,y+2,w-4,h-4,C.black)
+    rect(x+3,y+3,w-6,h-6,C.red)
+    local innerH=h-6
+    local hasCaption=innerH>=5
+    local titleH=innerH-(hasCaption and 1 or 0)
+    if not bigLabel(x+3,y+3,w-6,titleH,"SPIN",C.white,C.red,2) then
+      label(x+3,y+3+math.floor((titleH-1)/2),w-6,"SPIN",C.white,C.red)
+    end
+    if hasCaption then label(x+3,y+h-4,w-6,"TAP TO SPIN",C.yellow,C.red) end
+    rect(x+1,y+1,1,1,C.yellow); rect(x+w-2,y+1,1,1,C.yellow)
+    rect(x+1,y+h-2,1,1,C.yellow); rect(x+w-2,y+h-2,1,1,C.yellow)
+  elseif w>2 and h>2 then
+    -- Compact displays retain a clear brass edge and a centred label.
+    rect(x,y,w,h,C.orange)
+    rect(x+1,y+1,w-2,h-2,C.red)
+    if not bigLabel(x+1,y+1,w-2,h-2,"SPIN",C.white,C.red,2) then
+      label(x+1,y+math.floor((h-1)/2),w-2,"SPIN",C.white,C.red)
     end
   else
-    button(x,y,w,h,"SPIN",C.lime,C.black)
+    button(x,y,w,h,"SPIN",C.red,C.white)
   end
   buttons[#buttons+1]={x=x,y=y,w=w,h=h,action="spin"}
 end
@@ -589,6 +607,10 @@ local function drawTable()
   -- A slim brass rail frames the darker felt without covering touch targets.
   rect(1,3,1,H-2,C.orange)
   rect(W,3,1,H-2,C.orange)
+  for y=5,H,6 do
+    rect(1,y,1,1,C.yellow)
+    rect(W,y,1,1,C.yellow)
+  end
   local title=mode=="multi" and "MULTIPLAYER" or (mode=="single" and "SINGLE PLAYER" or "WELCOME")
   local sub=screen=="betting" and ("Account "..(current and current.account or "-")) or (#sessions.." players signed in")
   header(title.." | "..sub.." | Bank "..CONFIG.bankServer)
