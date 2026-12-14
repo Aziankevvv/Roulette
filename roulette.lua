@@ -12,6 +12,7 @@ local CONFIG = {
   journal = "roulette_offen.txt",
   history = "roulette_results.txt",
   limits = "/roulette_limits.txt", -- Shared by all sessions on this computer.
+  names = "/roulette_card_names.txt", -- Disk labels, indexed by disk ID.
 }
 
 local C = colors
@@ -22,7 +23,8 @@ local MODES={
 }
 local chipColors={{C.yellow,C.black},{C.red,C.white},{C.green,C.white},{C.blue,C.white},{C.black,C.white}}
 if not os.epoch then error("UTC clock required for persistent cooldowns.",0) end
-local limitStates,knownIds={},{}
+local limitStates,knownIds,cardNames={},{},{}
+local namesWarning=false
 local function now() return os.epoch("utc") end
 local function loadLimits()
   if not fs.exists(CONFIG.limits) then return end
@@ -65,6 +67,36 @@ local function limitText(id,m)
 end
 local function locked(id,m) local _,untilTime=limitState(id,m); return untilTime>0 end
 loadLimits()
+-- Names are stored separately so existing limit files remain compatible.
+local function loadCardNames()
+  if not fs.exists(CONFIG.names) then return end
+  local ok=pcall(function()
+    local file=assert(fs.open(CONFIG.names,"r"))
+    while true do
+      local line=file.readLine(); if not line then break end
+      local id,encoded=line:match("^(%d+)|(%x*)$")
+      if id and #encoded%2==0 then
+        local name=encoded:gsub("%x%x",function(pair) return string.char(tonumber(pair,16)) end)
+        cardNames[tonumber(id)]=name~="" and name or nil
+      else namesWarning=true end
+    end
+    file.close()
+  end)
+  if not ok then namesWarning=true end
+end
+local function saveCardName(id,name)
+  if type(name)~="string" then name="" end
+  name=name:gsub("[%c]"," "):sub(1,256)
+  if not name:match("%S") then name="" end
+  if (cardNames[id] or "")==name then return true end
+  local encoded=name:gsub(".",function(ch) return string.format("%02x",string.byte(ch)) end)
+  local ok=pcall(function()
+    local file=assert(fs.open(CONFIG.names,"a")); file.writeLine(id.."|"..encoded); file.close()
+  end)
+  if ok then cardNames[id]=name~="" and name or nil else namesWarning=true end
+  return ok
+end
+loadCardNames()
 local mon = peripheral.wrap(CONFIG.monitor)
 if not mon or peripheral.getType(CONFIG.monitor) ~= "monitor" then
   error("Advanced game monitor missing at " .. CONFIG.monitor, 0)
@@ -182,9 +214,10 @@ local chip=CONFIG.minChip
 local selectedChip=1
 local mode=nil
 local screen="menu"
-local status=speaker and "Choose a game mode" or "Connect a Speaker for sound"
+local status=namesWarning and "Could not read all card names." or (speaker and "Choose a game mode" or "Connect a Speaker for sound")
 local input=""
 local account=nil -- Konto der gerade ausgeworfenen Karte, bis die Anmeldung beendet ist
+local cardName,cardNameRead=nil,false
 local result=nil
 local history={}
 local historyPage=1
@@ -719,6 +752,12 @@ local function uButton(x,y,w,h,text,bg,fg,action,data)
   uRect(x,y,w,h,bg); uLabel(x,y+math.floor((h-1)/2),w,text,fg,bg)
   if action then uiButtons[#uiButtons+1]={x=x,y=y,w=w,h=h,action=action,data=data} end
 end
+local function uActionButton(x,y,w,h,text,bg,fg,action)
+  uRect(x,y,w,h,bg)
+  if h>=2 then uRect(x,y+h-1,w,1,C.orange) end
+  uLabel(x,y+math.floor((h-1)/2),w,text,fg,bg)
+  uiButtons[#uiButtons+1]={x=x,y=y,w=w,h=h,action=action}
+end
 -- Gold trim, coloured enamel and a dark lower edge give the mode buttons depth.
 local function uModeButton(x,y,w,h,title,shortTitle,subtitle,bg,modeName)
   local inner=w>=3 and w-2 or w
@@ -751,11 +790,13 @@ local function drawControl()
   uRect(1,1,CW,1,C.black); uLabel(1,1,CW,"ROULETTE - PLAYER CONTROL",C.yellow,C.black)
   local gap=CH>=18 and 1 or 0
   local actionH=CH>=15 and 2 or 1
+  local footerH=CH>=14 and 2 or 1
+  local footerY=CH-1-footerH
   if screen=="menu" then
     uLabel(1,2,CW,"SELECT GAME MODE",C.white,C.green)
     local w=math.floor((CW-5)/2)
     local menuGap=CH>=12 and 1 or 0
-    local h=math.floor((CH-6-menuGap)/2)
+    local h=math.floor((footerY-4-menuGap)/2)
     uModeButton(2,4,w,h,"SINGLE","SOLO","SOLO TABLE",C.blue,"single")
     uModeButton(CW-w,4,w,h,"MULTIPLAYER","MULTI","PLAY TOGETHER",C.red,"multi")
     uModeButton(2,4+h+menuGap,CW-2,h,"HIGH ROLLER","HIGH ROLLER","PREMIUM TABLE",C.brown,"high")
@@ -783,8 +824,8 @@ local function drawControl()
   elseif screen=="lobby" or screen=="results" then
     local rosterY=CH<12 and 2 or 3
     local spinH=math.max(actionH,math.min(4,math.floor(CH/4)))
-    local spinY=CH-2-spinH
-    local pageSize=CH<12 and 3 or 4
+    local spinY=footerY-spinH
+    local pageSize=math.max(1,math.min(4,math.floor((spinY-1-rosterY+gap)/(1+gap))))
     local rh=math.max(1,math.floor((spinY-rosterY-1-(pageSize-1)*gap)/pageSize))
     local pageCount=math.max(1,math.ceil(#sessions/pageSize))
     rosterPage=math.max(1,math.min(rosterPage,pageCount))
@@ -822,10 +863,10 @@ local function drawControl()
       local canSpin=readyToSpin()
       if canAdd and canSpin then
         local addW=math.floor(CW/2)
-        uButton(1,spinY,addW,spinH,CW<25 and "ADD" or "ADD CARD",C.gray,C.white,"join")
+        uActionButton(1,spinY,addW,spinH,CW<25 and "ADD" or "ADD CARD",C.cyan,C.black,"join")
         uLabel(addW+1,spinY+math.floor((spinH-1)/2),CW-addW,CW<25 and "TABLE" or "SPIN ON TABLE",C.yellow,C.green)
       elseif canAdd then
-        uButton(1,spinY,CW,spinH,CW<25 and "ADD" or "ADD CARD",C.gray,C.white,"join")
+        uActionButton(1,spinY,CW,spinH,CW<25 and "ADD" or "ADD CARD",C.cyan,C.black,"join")
       elseif canSpin then
         uLabel(1,spinY+math.floor((spinH-1)/2),CW,"SPIN ON TABLE",C.yellow,C.green)
       end
@@ -840,7 +881,8 @@ local function drawControl()
     for row=1,pageSize do
       local id=ids[(limitsPage-1)*pageSize+row]; if not id then break end
       local y=3+(row-1)*4
-      uLabel(1,y,CW,"CARD "..id,C.yellow,C.black)
+      local name=cardNames[id]
+      uLabel(1,y,CW,name and (name.." #"..id) or ("CARD "..id),C.yellow,C.black)
       uLabel(1,y+1,CW,"SINGLE "..limitText(id,"single"),C.white,C.green)
       uLabel(1,y+2,CW,"MULTI "..limitText(id,"multi"),C.white,C.green)
       uLabel(1,y+3,CW,"HIGH "..limitText(id,"high"),C.white,C.green)
@@ -870,7 +912,8 @@ local function drawControl()
     uButton(1,CH-1,CW,1,"BACK",C.orange,C.black,"history_close")
   elseif screen=="betting" then
     uLabel(1,2,CW,"TURN: "..(current and current.account or "-"),C.yellow,C.green)
-    local pageSize=math.max(1,CH-6-actionH)
+    local backY=footerY-actionH
+    local pageSize=math.max(1,backY-4)
     local pageCount=math.max(1,math.ceil(#sessions/pageSize))
     rosterPage=math.max(1,math.min(rosterPage,pageCount))
     for row=1,pageSize do
@@ -878,15 +921,15 @@ local function drawControl()
       local s=sessions[i]; if not s then break end
       uLabel(1,2+row,CW,"P"..i.." ID"..s.account.." "..limitText(s.account,mode),C.white,C.green)
     end
-    uRosterPages(CH-3-actionH,pageCount)
-    uButton(2,CH-2-actionH,CW-2,actionH,CW<25 and "BACK" or "BACK TO PLAYERS",C.gray,C.white,"lobby")
+    uRosterPages(backY-1,pageCount)
+    uButton(2,backY,CW-2,actionH,CW<25 and "BACK" or "BACK TO PLAYERS",C.gray,C.white,"lobby")
   else
     uLabel(1,math.floor(CH/2),CW,screen=="spinning" and "WHEEL SPINNING" or "GAME PAUSED",C.yellow,C.green)
   end
   if screen=="menu" or screen=="lobby" or screen=="results" or screen=="betting" then
     local half=math.floor(CW/2)
-    uButton(1,CH-2,half,1,CW<25 and "HISTORY" or "RESULT HISTORY",C.gray,C.white,"history")
-    uButton(half+1,CH-2,CW-half,1,"LIMITS",C.orange,C.black,"limits")
+    uActionButton(1,footerY,half,footerH,CW<25 and "HISTORY" or "RESULT HISTORY",C.blue,C.white,"history")
+    uActionButton(half+1,footerY,CW-half,footerH,"LIMITS",C.brown,C.white,"limits")
     local last=history[#history]
     local col=last and (last==0 and "GREEN" or (red[last] and "RED" or "BLACK")) or ""
     uLabel(1,CH-1,CW,last and ("LAST: "..last.." "..col) or "NO RESULTS YET",C.yellow,C.green)
@@ -978,18 +1021,21 @@ local function login(pin)
   status="Checking account with bank..."; draw()
   local ok,res=bank("bal",account,nil,pin)
   if ok~=true or not tonumber(res) then
-    account=nil; screen="waiting"; status="Login failed: "..tostring(res)..". Insert card again."; return
+    account=nil; cardName=nil; cardNameRead=false; screen="waiting"; status="Login failed: "..tostring(res)..". Insert card again."; return
   end
   if not knownIds[account] then
     local saved,err=saveLimit(account,"single",0,0)
     if not saved then error("Cannot save card ID to "..CONFIG.limits..": "..tostring(err),0) end
   end
+  local nameSaved=not cardNameRead or saveCardName(account,cardName)
+  cardName=nil; cardNameRead=false
   local session={account=account,pin=pin,balance=tonumber(res),estimated=false,roundBet=false}
   sessions[#sessions+1]=session
   current=nil; account=nil; bets={}; total=0; screen="lobby"; status="Signed in. Players bet in login order."
   if locked(session.account,mode) then status="Cooldown: "..limitText(session.account,mode)..". Other modes available."
   elseif not enoughPlayers() then status="High Roller needs at least 2 players. Add a card."
   elseif #players>0 and nextSession()==session then beginPlayer(session) end
+  if not nameSaved then status="Could not save card name." end
 end
 local function submitPlayer()
   if not current then screen="lobby"; status="Please sign in first."; return end
@@ -1090,21 +1136,22 @@ local function reset()
   rosterPage=1
   pressedKey=nil; pressedTimer=nil
   status=speaker and "Choose a game mode" or "Connect a Speaker for sound"
-  input=""; account=nil; result=nil; rotation=0; ballAngle=0
+  input=""; account=nil; cardName=nil; cardNameRead=false; result=nil; rotation=0; ballAngle=0
 end
 local function cardInserted(side)
   if screen~="waiting" or peripheral.getType(side)~="drive" then return end
   local ok,id=pcall(disk.getID,side)
+  local nameOK,name=pcall(disk.getLabel,side)
   local ejectOK=pcall(disk.eject,side)
   if not ejectOK then status="Could not eject card."; return end
   if not ok or type(id)~="number" then status="Invalid bank card. Insert another card."; return end
   for _,s in ipairs(sessions) do
     if s.account==id then status="This account is already signed in."; return end
   end
-  account=id; input=""; screen="pin"; status="Enter your five-digit PIN."
+  account=id; cardName=name; cardNameRead=nameOK; input=""; screen="pin"; status="Enter your five-digit PIN."
 end
 local function waitForCard()
-  screen="waiting"; account=nil; input=""
+  screen="waiting"; account=nil; cardName=nil; cardNameRead=false; input=""
   status="Insert bank card."
   local found=false
   for _,side in ipairs(peripheral.getNames()) do
@@ -1176,7 +1223,7 @@ while true do
           if #input<5 then input=input..d end
         elseif a=="backspace" then input=input:sub(1,-2)
         elseif a=="cancel" or a=="cancel_card" then
-          input=""; account=nil
+          input=""; account=nil; cardName=nil; cardNameRead=false
           if #sessions==0 then reset() else screen="lobby"; status="Login cancelled." end
         elseif a=="confirm" and screen=="pin" then
           if #input~=5 then status="PIN must contain 5 digits"
