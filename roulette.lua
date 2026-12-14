@@ -11,9 +11,60 @@ local CONFIG = {
   bankTimeout = 8,
   journal = "roulette_offen.txt",
   history = "roulette_results.txt",
+  limits = "/roulette_limits.txt", -- Shared by all sessions on this computer.
 }
 
 local C = colors
+local MODES={
+  single={title="SINGLE PLAYER", games=30, cooldown=30*60, limit=20000, initial=100, chips={100,200,500,1000,2500}},
+  multi={title="MULTIPLAYER", games=30, cooldown=15*60, limit=50000, initial=100, chips={100,500,1000,2500,5000}},
+  high={title="HIGH ROLLER", games=10, cooldown=24*60*60, initial=10000, chips={25000,5000,10000,25000,50000}, additive=true},
+}
+local chipColors={{C.yellow,C.black},{C.red,C.white},{C.green,C.white},{C.blue,C.white},{C.black,C.white}}
+if not os.epoch then error("UTC clock required for persistent cooldowns.",0) end
+local limitStates,knownIds={},{}
+local function now() return os.epoch("utc") end
+local function loadLimits()
+  if not fs.exists(CONFIG.limits) then return end
+  local ok,err=pcall(function()
+    local file=assert(fs.open(CONFIG.limits,"r"))
+    while true do
+      local line=file.readLine(); if not line then break end
+      local id,m,count,untilTime=line:match("^(%d+)|(%a+)|(%d+)|(%d+)$")
+      id,count,untilTime=tonumber(id),tonumber(count),tonumber(untilTime)
+      assert(id and MODES[m] and count and untilTime and count<=MODES[m].games and
+        ((count<MODES[m].games and untilTime==0) or (count==MODES[m].games and untilTime>0)),"invalid limit record")
+      knownIds[id]=true; limitStates[id]=limitStates[id] or {}
+      limitStates[id][m]={count=count,untilTime=untilTime}
+    end
+    file.close()
+  end)
+  if not ok then error("Cannot read "..CONFIG.limits..": "..tostring(err),0) end
+end
+local function limitState(id,m)
+  local state=limitStates[id] and limitStates[id][m]
+  if not state or (state.untilTime>0 and now()>=state.untilTime) then return 0,0 end
+  return state.count,state.untilTime
+end
+local function saveLimit(id,m,count,untilTime)
+  local ok,err=pcall(function()
+    local f=assert(fs.open(CONFIG.limits,"a")); f.writeLine(id.."|"..m.."|"..count.."|"..string.format("%.0f",untilTime)); f.close()
+  end)
+  if not ok then return false,err end
+  knownIds[id]=true; limitStates[id]=limitStates[id] or {}
+  limitStates[id][m]={count=count,untilTime=untilTime}
+  return true
+end
+local function limitText(id,m)
+  local count,untilTime=limitState(id,m)
+  if untilTime>0 then
+    local seconds=math.max(0,math.ceil((untilTime-now())/1000))
+    return string.format("%02d:%02d:%02d",math.floor(seconds/3600),math.floor(seconds/60)%60,seconds%60)
+  end
+  return (MODES[m].games-count).."/"..MODES[m].games
+end
+local function locked(id,m) local _,untilTime=limitState(id,m); return untilTime>0 end
+loadLimits()
 local mon = peripheral.wrap(CONFIG.monitor)
 if not mon or peripheral.getType(CONFIG.monitor) ~= "monitor" then
   error("Advanced game monitor missing at " .. CONFIG.monitor, 0)
@@ -128,6 +179,7 @@ local current=nil
 local bets={}
 local total=0
 local chip=CONFIG.minChip
+local selectedChip=1
 local mode=nil
 local screen="menu"
 local status=speaker and "Choose a game mode" or "Connect a Speaker for sound"
@@ -136,6 +188,8 @@ local account=nil -- Konto der gerade ausgeworfenen Karte, bis die Anmeldung bee
 local result=nil
 local history={}
 local historyPage=1
+local limitsPage=1
+local clockTimer=nil
 local returnScreen=nil
 local historyWriteFailed=false
 local rotation,ballAngle=0,0
@@ -397,18 +451,11 @@ local function header(s)
   label(1,1,W,"R O U L E T T E   |   EUROPEAN   |   0 - 36",C.yellow,C.black)
   label(1,2,W,s,C.white,C.black)
 end
-local function chipColor(amount)
-  if amount>=5000 then return C.black,C.white end
-  if amount>=2500 then return C.blue,C.white end
-  if amount>=1000 then return C.green,C.white end
-  if amount>=500 then return C.red,C.white end
-  return C.yellow,C.black
-end
 local function chipsFor(kind,value)
   local chips={}
   local function collect(list)
     for _,b in ipairs(list) do
-      if b.kind==kind and b.value==value then chips[#chips+1]=b.amount end
+      if b.kind==kind and b.value==value then chips[#chips+1]=b end
     end
   end
   for _,p in ipairs(players) do collect(p.bets) end
@@ -496,14 +543,14 @@ local function field(x,y,w,h,text,bg,fg,bet,active)
     local first=#chips-shown+1
     if #chips==1 and slots>=3 then
       local start=ix+math.floor((iw-3)/2)
-      local chipBg,chipFg=chipColor(chips[1])
+      local chipBg,chipFg=unpack(chipColors[chips[1].color or 1])
       mon.setCursorPos(start,chipY); mon.setBackgroundColor(C.lightGray); mon.write(" ")
       mon.setCursorPos(start+1,chipY); mon.setBackgroundColor(chipBg); mon.setTextColor(chipFg); mon.write("o")
       mon.setCursorPos(start+2,chipY); mon.setBackgroundColor(C.lightGray); mon.write(" ")
     else
       local start=ix+math.floor((iw-shown-#countText)/2)
       for i=first,#chips do
-        local chipBg,chipFg=chipColor(chips[i])
+        local chipBg,chipFg=unpack(chipColors[chips[i].color or 1])
         mon.setCursorPos(start+i-first,chipY)
         mon.setBackgroundColor(chipBg); mon.setTextColor(chipFg); mon.write("o")
       end
@@ -544,20 +591,22 @@ local function drawBoard()
   if x+boardW<=W then rect(x+boardW,y,1,infoY-y,C.black) end
   rect(x,infoY,boardW,1,C.black)
   local balance=current and ((current.estimated and "~" or "")..tostring(current.balance)) or "-"
-  label(x,infoY,boardW,"BALANCE: "..balance.." | CHIP: "..chip.." | BET: "..total,C.yellow,C.black)
+  local cap=mode and MODES[mode].limit
+  label(x,infoY,boardW,"BALANCE: "..balance.." | CHIP: "..chip.." | BET: "..total..(cap and ("/"..cap) or ""),C.yellow,C.black)
   if screen=="betting" then
     local chipH=math.max(1,math.floor(controlH/2))
     local adjustH=controlH-chipH
     local chipW=math.floor(boardW/5)
-    local values={100,500,1000,2500,5000}
+    local values=MODES[mode].chips
     for i,value in ipairs(values) do
       local start=x+(i-1)*chipW
       local width=i==#values and (boardW-4*chipW) or (chipW-1)
-      local bg,fg=chipColor(value)
-      betControl(start,controlY,width,chipH,tostring(value),bg,fg,"chip_preset",value,chip==value)
+      local bg,fg=unpack(chipColors[i])
+      local text=(MODES[mode].additive and "+" or "")..tostring(value)
+      betControl(start,controlY,width,chipH,text,bg,fg,"chip_preset",i,selectedChip==i)
     end
     local controls={
-      {"CLR 100",C.brown,C.white,"chip_reset"}, {"UNDO",C.orange,C.black,"undo"},
+      {"CLR "..MODES[mode].initial,C.brown,C.white,"chip_reset"}, {"UNDO",C.orange,C.black,"undo"},
       {"CONFIRM",C.lime,C.black,"submit"},
     }
     local n=math.floor(boardW/#controls)
@@ -569,7 +618,7 @@ local function drawBoard()
   end
 end
 local function nextSession()
-  for _,s in ipairs(sessions) do if not s.roundBet then return s end end
+  for _,s in ipairs(sessions) do if not s.roundBet and not locked(s.account,mode) then return s end end
   return nil
 end
 local spinGlyphs={
@@ -635,7 +684,7 @@ local function drawTable()
     rect(1,y,1,1,C.yellow)
     rect(W,y,1,1,C.yellow)
   end
-  local title=mode=="multi" and "MULTIPLAYER" or (mode=="single" and "SINGLE PLAYER" or "WELCOME")
+  local title=mode and MODES[mode].title or "WELCOME"
   local sub=screen=="betting" and ("Account "..(current and current.account or "-")) or (#sessions.." players signed in")
   header(title.." | "..sub.." | Bank "..CONFIG.bankServer)
   drawWheel(rotation,ballAngle,0.73)
@@ -669,6 +718,7 @@ local function drawControl()
     local h=math.max(2,math.floor(CH/4))
     uButton(2,4,w,h,"SINGLE",C.gray,C.white,"mode","single")
     uButton(CW-w,4,w,h,CW<25 and "MULTI" or "MULTIPLAYER",C.red,C.white,"mode","multi")
+    uButton(2,4+h,CW-2,math.max(1,math.min(2,CH-6-h)),"HIGH ROLLER",C.orange,C.black,"mode","high")
   elseif screen=="waiting" then
     uLabel(1,math.floor(CH/2)-1,CW,"INSERT YOUR BANK CARD",C.yellow,C.green)
     uLabel(1,math.floor(CH/2)+1,CW,"The card will be ejected",C.white,C.green)
@@ -709,14 +759,14 @@ local function drawControl()
         uLabel(1,y,left,score,C.yellow,C.black)
         if rh>=2 then uLabel(1,y+rh-1,left,"BAL $"..bal,C.white,C.black) end
       else
-        uLabel(1,y,left,"P"..i.." $"..bal,C.yellow,C.black)
-        if rh>=2 then uLabel(1,y+rh-1,left,"ID "..s.account,C.white,C.black) end
+        uLabel(1,y,left,"P"..i.." "..limitText(s.account,mode),C.yellow,C.black)
+        if rh>=2 then uLabel(1,y+rh-1,left,"ID "..s.account.." $"..bal,C.white,C.black) end
       end
       if screen=="results" then
         uButton(left+1,y,middle,rh,s.decided and "STAYING" or "STAY",C.lime,C.black,not s.decided and "stay" or nil,s)
         uButton(left+middle+1,y,right,rh,"LEAVE",C.red,C.white,"leave",s)
       else
-        local title=s.roundBet and "READY" or (s==nextPlayer and "PLAY" or "WAIT")
+        local title=s.roundBet and "READY" or (locked(s.account,mode) and "LOCK" or (s==nextPlayer and "PLAY" or "WAIT"))
         uButton(left+1,y,middle,rh,title,C.lime,C.black,s==nextPlayer and "select" or nil,s)
         uButton(left+middle+1,y,right,rh,"LEAVE",C.red,C.white,"leave",s)
       end
@@ -734,6 +784,25 @@ local function drawControl()
         uLabel(1,spinY+math.floor((spinH-1)/2),CW,"SPIN ON TABLE",C.yellow,C.green)
       end
     end
+  elseif screen=="limits" then
+    local ids={}; for id in pairs(knownIds) do ids[#ids+1]=id end; table.sort(ids)
+    local pageSize=math.max(1,math.floor((CH-6)/4))
+    local pageCount=math.max(1,math.ceil(#ids/pageSize))
+    limitsPage=math.max(1,math.min(limitsPage,pageCount))
+    uLabel(1,2,CW,"LIMITS "..limitsPage.."/"..pageCount,C.yellow,C.green)
+    if #ids==0 then uLabel(1,3,CW,"NO CARDS YET",C.white,C.green) end
+    for row=1,pageSize do
+      local id=ids[(limitsPage-1)*pageSize+row]; if not id then break end
+      local y=3+(row-1)*4
+      uLabel(1,y,CW,"CARD "..id,C.yellow,C.black)
+      uLabel(1,y+1,CW,"SINGLE "..limitText(id,"single"),C.white,C.green)
+      uLabel(1,y+2,CW,"MULTI "..limitText(id,"multi"),C.white,C.green)
+      uLabel(1,y+3,CW,"HIGH "..limitText(id,"high"),C.white,C.green)
+    end
+    local half=math.floor(CW/2)
+    uButton(1,CH-3,half,1,"PREV",C.gray,C.white,limitsPage>1 and "limits_prev" or nil)
+    uButton(half+1,CH-3,CW-half,1,"NEXT",C.gray,C.white,limitsPage<pageCount and "limits_next" or nil)
+    uButton(1,CH-1,CW,1,"BACK",C.orange,C.black,"limits_close")
   elseif screen=="history" then
     local pageSize=math.max(1,CH-6)
     local pageCount=math.max(1,math.ceil(#history/pageSize))
@@ -754,15 +823,18 @@ local function drawControl()
     uButton(half+1,CH-3,CW-half,1,"OLDER",C.gray,C.white,historyPage<pageCount and "history_older" or nil)
     uButton(1,CH-1,CW,1,"BACK",C.orange,C.black,"history_close")
   elseif screen=="betting" then
-    uLabel(1,3,CW,"ACCOUNT "..(current and current.account or "-"),C.yellow,C.green)
-    uLabel(1,4,CW,"BALANCE: "..(current and current.balance or "-"),C.white,C.green)
-    uLabel(1,5,CW,"PLACE BETS ON THE TABLE",C.white,C.green)
+    uLabel(1,2,CW,"TURN: "..(current and current.account or "-"),C.yellow,C.green)
+    for i,s in ipairs(sessions) do
+      uLabel(1,2+i,CW,"P"..i.." ID"..s.account.." "..limitText(s.account,mode),C.white,C.green)
+    end
     uButton(2,CH-2-actionH,CW-2,actionH,CW<25 and "BACK" or "BACK TO PLAYERS",C.gray,C.white,"lobby")
   else
     uLabel(1,math.floor(CH/2),CW,screen=="spinning" and "WHEEL SPINNING" or "GAME PAUSED",C.yellow,C.green)
   end
   if screen=="menu" or screen=="lobby" or screen=="results" or screen=="betting" then
-    uButton(1,CH-2,CW,1,"RESULT HISTORY",C.gray,C.white,"history")
+    local half=math.floor(CW/2)
+    uButton(1,CH-2,half,1,CW<25 and "HISTORY" or "RESULT HISTORY",C.gray,C.white,"history")
+    uButton(half+1,CH-2,CW-half,1,"LIMITS",C.orange,C.black,"limits")
     local last=history[#history]
     local col=last and (last==0 and "GREEN" or (red[last] and "RED" or "BLACK")) or ""
     uLabel(1,CH-1,CW,last and ("LAST: "..last.." "..col) or "NO RESULTS YET",C.yellow,C.green)
@@ -772,6 +844,7 @@ end
 local function draw()
   drawTable()
   drawControl()
+  clockTimer=os.startTimer(1)
 end
 
 -- Anhaengen statt Ueberschreiben: fruehere Transaktionsstaende bleiben erhalten.
@@ -836,7 +909,8 @@ local function bank(command,acct,amount,pin)
   end
 end
 local function beginPlayer(player)
-  current=player; bets={}; total=0; chip=CONFIG.minChip
+  if locked(player.account,mode) then screen="lobby"; status="Cooldown: "..limitText(player.account,mode); return end
+  current=player; bets={}; total=0; chip=MODES[mode].initial; selectedChip=1
   pressedKey=nil; pressedTimer=nil; screen="betting"
   local ok,res=bank("bal",player.account,nil,player.pin)
   if ok==true and tonumber(res) then
@@ -852,13 +926,20 @@ local function login(pin)
   if ok~=true or not tonumber(res) then
     account=nil; screen="waiting"; status="Login failed: "..tostring(res)..". Insert card again."; return
   end
+  if not knownIds[account] then
+    local saved,err=saveLimit(account,"single",0,0)
+    if not saved then error("Cannot save card ID to "..CONFIG.limits..": "..tostring(err),0) end
+  end
   local session={account=account,pin=pin,balance=tonumber(res),estimated=false,roundBet=false}
   sessions[#sessions+1]=session
   current=nil; account=nil; bets={}; total=0; screen="lobby"; status="Signed in. Players bet in login order."
-  if #players>0 and nextSession()==session then beginPlayer(session) end
+  if locked(session.account,mode) then status="Cooldown: "..limitText(session.account,mode)..". Other modes available."
+  elseif #players>0 and nextSession()==session then beginPlayer(session) end
 end
 local function submitPlayer()
   if not current then screen="lobby"; status="Please sign in first."; return end
+  if locked(current.account,mode) then screen="lobby"; status="Cooldown: "..limitText(current.account,mode); return end
+  if MODES[mode].limit and total>MODES[mode].limit then status="Round limit exceeded."; return end
   status="Checking balance..."; draw()
   local ok,res=bank("bal",current.account,nil,current.pin)
   if ok~=true or not tonumber(res) then screen="betting"; status="Balance unavailable: "..tostring(res); return end
@@ -892,6 +973,16 @@ local function spin()
     p.stage="RESULT_SET"
   end
   journal("RESULT SET; PAYOUTS NOT YET SENT")
+  -- Record a game before showing the spin or paying out; the transaction journal
+  -- blocks restart if any record fails or the computer stops mid-round.
+  for _,p in ipairs(players) do
+    local count,untilTime=limitState(p.account,mode)
+    if untilTime>0 then halt("Player is on cooldown") end
+    count=count+1
+    local expires=count==MODES[mode].games and (now()+MODES[mode].cooldown*1000) or 0
+    local ok,err=saveLimit(p.account,mode,count,expires)
+    if not ok then halt("Could not save game limit: "..tostring(err)) end
+  end
   screen="spinning"; status="No more bets!"; draw(); sound("bass",0.8,5)
   for frame=1,90 do
     local t=frame/90
@@ -988,6 +1079,8 @@ while true do
   elseif event=="timer" and side==pressedTimer then
     pressedTimer=nil; pressedKey=nil
     if screen=="betting" then draw() end
+  elseif event=="timer" and side==clockTimer then
+    drawControl(); clockTimer=os.startTimer(1)
   elseif event=="monitor_touch" and (side==CONFIG.monitor or side==controlName) then
     local activeButtons=side==CONFIG.monitor and buttons or uiButtons
     for _,b in ipairs(activeButtons) do
@@ -1000,14 +1093,21 @@ while true do
         end
         if a=="mode" then mode=d; waitForCard()
         elseif a=="bet" then
-          if chip<=MAX_EXACT_WAGER-total then
-            bets[#bets+1]={kind=d.kind,value=d.value,label=d.label,amount=chip}; total=total+chip
+          if MODES[mode].limit and chip>MODES[mode].limit-total then
+            status="Round limit $"..MODES[mode].limit.." reached."
+          elseif chip<=MAX_EXACT_WAGER-total then
+            bets[#bets+1]={kind=d.kind,value=d.value,label=d.label,amount=chip,color=selectedChip}; total=total+chip
             local stack=chipsFor(d.kind,d.value)
             status="Bet: "..d.label.." +"..chip.." | "..#stack.." chips"
           else status="Amount exceeds safe numeric precision." end
         elseif a=="chip_preset" then
-          chip=d; status="Chip value: "..chip
-        elseif a=="chip_reset" then chip=CONFIG.minChip; status="Chip value reset to 100."
+          local value=MODES[mode].chips[d]
+          if MODES[mode].additive then
+            if value<=MAX_EXACT_WAGER-chip then chip=chip+value; selectedChip=d
+            else status="Amount exceeds safe numeric precision." end
+          else chip=value; selectedChip=d end
+          status="Chip value: "..chip
+        elseif a=="chip_reset" then chip=MODES[mode].initial; selectedChip=1; status="Chip reset to "..chip.."."
         elseif a=="undo" then
           local last=table.remove(bets)
           if last then total=total-last.amount; status="Last chip removed" else status="No chips to remove" end
@@ -1025,6 +1125,10 @@ while true do
           else local pin=input; input=""; login(pin); pin=nil end
         elseif a=="join" then waitForCard()
         elseif a=="history" then returnScreen=screen; screen="history"; historyPage=1
+        elseif a=="limits" then returnScreen=screen; screen="limits"; limitsPage=1
+        elseif a=="limits_prev" then limitsPage=math.max(1,limitsPage-1)
+        elseif a=="limits_next" then limitsPage=limitsPage+1
+        elseif a=="limits_close" then screen=returnScreen or "menu"; returnScreen=nil
         elseif a=="history_newer" then historyPage=math.max(1,historyPage-1)
         elseif a=="history_older" then historyPage=historyPage+1
         elseif a=="history_close" then screen=returnScreen or "menu"; returnScreen=nil
