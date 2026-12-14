@@ -7,7 +7,7 @@ local CONFIG = {
   modem = "back",
   speaker = nil, -- nil: angeschlossenen Speaker automatisch suchen
   minChip = 100,
-  maxPlayers = 4,
+  maxPlayers = 10,
   bankTimeout = 8,
   journal = "roulette_offen.txt",
   history = "roulette_results.txt",
@@ -16,9 +16,9 @@ local CONFIG = {
 
 local C = colors
 local MODES={
-  single={title="SINGLE PLAYER", games=30, cooldown=30*60, limit=20000, initial=100, chips={100,200,500,1000,2500}},
+  single={title="SINGLE PLAYER", games=30, cooldown=30*60, limit=15000, initial=100, chips={100,200,500,1000,2500}},
   multi={title="MULTIPLAYER", games=30, cooldown=15*60, limit=50000, initial=100, chips={100,500,1000,2500,5000}},
-  high={title="HIGH ROLLER", games=10, cooldown=24*60*60, initial=10000, chips={25000,5000,10000,25000,50000}, additive=true},
+  high={title="HIGH ROLLER", games=10, cooldown=24*60*60, initial=10000, chips={2500,5000,10000,25000,50000}, additive=true},
 }
 local chipColors={{C.yellow,C.black},{C.red,C.white},{C.green,C.white},{C.blue,C.white},{C.black,C.white}}
 if not os.epoch then error("UTC clock required for persistent cooldowns.",0) end
@@ -189,6 +189,7 @@ local result=nil
 local history={}
 local historyPage=1
 local limitsPage=1
+local rosterPage=1
 local clockTimer=nil
 local returnScreen=nil
 local historyWriteFailed=false
@@ -621,6 +622,17 @@ local function nextSession()
   for _,s in ipairs(sessions) do if not s.roundBet and not locked(s.account,mode) then return s end end
   return nil
 end
+local function enoughPlayers()
+  if mode~="high" then return true end
+  local count=0
+  for _,s in ipairs(sessions) do
+    if s.roundBet or not locked(s.account,mode) then count=count+1 end
+  end
+  return count>=2
+end
+local function readyToSpin()
+  return #players>=(mode=="high" and 2 or 1) and not nextSession()
+end
 local spinGlyphs={
   {"01111","10000","10000","01110","00001","00001","11110"},
   {"11110","10001","10001","11110","10000","10000","10000"},
@@ -688,7 +700,7 @@ local function drawTable()
   local sub=screen=="betting" and ("Account "..(current and current.account or "-")) or (#sessions.." players signed in")
   header(title.." | "..sub.." | Bank "..CONFIG.bankServer)
   drawWheel(rotation,ballAngle,0.73)
-  if screen=="lobby" and #players>0 and not nextSession() then
+  if screen=="lobby" and readyToSpin() then
     local y=wheelCY+wheelRY+1
     drawSpinButton(3,y,wheelW-4,H-y+1)
   end
@@ -707,6 +719,33 @@ local function uButton(x,y,w,h,text,bg,fg,action,data)
   uRect(x,y,w,h,bg); uLabel(x,y+math.floor((h-1)/2),w,text,fg,bg)
   if action then uiButtons[#uiButtons+1]={x=x,y=y,w=w,h=h,action=action,data=data} end
 end
+-- Gold trim, coloured enamel and a dark lower edge give the mode buttons depth.
+local function uModeButton(x,y,w,h,title,shortTitle,subtitle,bg,modeName)
+  local inner=w>=3 and w-2 or w
+  if h<3 then
+    uRect(x,y,w,h,bg)
+    uLabel(x,y,w,#title<=w and title or shortTitle,C.white,bg)
+    uRect(x,y+h-1,w,1,C.orange)
+  else
+    uRect(x,y,w,h,C.orange)
+    uRect(x+1,y,w-2,1,C.yellow)
+    uRect(x+1,y+1,w-2,h-2,bg)
+    uRect(x+1,y+h-1,w-2,1,C.black)
+    local showSubtitle=h>=6 and #subtitle<=inner
+    local textY=y+math.floor((h-1)/2)-(showSubtitle and 1 or 0)
+    local caption=#title<=inner and title or shortTitle
+    if #caption>inner then caption=modeName=="single" and "1P" or "MP" end
+    uLabel(x+1,textY,inner,caption,C.white,bg)
+    if showSubtitle then uLabel(x+1,textY+1,inner,subtitle,C.yellow,bg) end
+  end
+  uiButtons[#uiButtons+1]={x=x,y=y,w=w,h=h,action="mode",data=modeName}
+end
+local function uRosterPages(y,pageCount)
+  local third=math.floor(CW/3)
+  uButton(1,y,third,1,"<",C.gray,C.white,rosterPage>1 and "roster_prev" or nil)
+  uLabel(third+1,y,CW-2*third,rosterPage.."/"..pageCount,C.yellow,C.green)
+  uButton(CW-third+1,y,third,1,">",C.gray,C.white,rosterPage<pageCount and "roster_next" or nil)
+end
 local function drawControl()
   uiButtons={}; control.setBackgroundColor(C.green); control.clear()
   uRect(1,1,CW,1,C.black); uLabel(1,1,CW,"ROULETTE - PLAYER CONTROL",C.yellow,C.black)
@@ -715,10 +754,11 @@ local function drawControl()
   if screen=="menu" then
     uLabel(1,2,CW,"SELECT GAME MODE",C.white,C.green)
     local w=math.floor((CW-5)/2)
-    local h=math.max(2,math.floor(CH/4))
-    uButton(2,4,w,h,"SINGLE",C.gray,C.white,"mode","single")
-    uButton(CW-w,4,w,h,CW<25 and "MULTI" or "MULTIPLAYER",C.red,C.white,"mode","multi")
-    uButton(2,4+h,CW-2,math.max(1,math.min(2,CH-6-h)),"HIGH ROLLER",C.orange,C.black,"mode","high")
+    local menuGap=CH>=12 and 1 or 0
+    local h=math.floor((CH-6-menuGap)/2)
+    uModeButton(2,4,w,h,"SINGLE","SOLO","SOLO TABLE",C.blue,"single")
+    uModeButton(CW-w,4,w,h,"MULTIPLAYER","MULTI","PLAY TOGETHER",C.red,"multi")
+    uModeButton(2,4+h+menuGap,CW-2,h,"HIGH ROLLER","HIGH ROLLER","PREMIUM TABLE",C.brown,"high")
   elseif screen=="waiting" then
     uLabel(1,math.floor(CH/2)-1,CW,"INSERT YOUR BANK CARD",C.yellow,C.green)
     uLabel(1,math.floor(CH/2)+1,CW,"The card will be ejected",C.white,C.green)
@@ -744,13 +784,18 @@ local function drawControl()
     local rosterY=CH<12 and 2 or 3
     local spinH=math.max(actionH,math.min(4,math.floor(CH/4)))
     local spinY=CH-2-spinH
-    local rh=math.max(1,math.floor((spinY-rosterY-3*gap)/4))
+    local pageSize=CH<12 and 3 or 4
+    local rh=math.max(1,math.floor((spinY-rosterY-1-(pageSize-1)*gap)/pageSize))
+    local pageCount=math.max(1,math.ceil(#sessions/pageSize))
+    rosterPage=math.max(1,math.min(rosterPage,pageCount))
     local left=CW<25 and CW-8 or math.floor(CW*0.46)
     local middle=math.floor((CW-left)/2)
     local right=CW-left-middle
     local nextPlayer=nextSession()
-    for i,s in ipairs(sessions) do
-      local y=rosterY+(i-1)*(rh+gap)
+    for row=1,pageSize do
+      local i=(rosterPage-1)*pageSize+row
+      local s=sessions[i]; if not s then break end
+      local y=rosterY+(row-1)*(rh+gap)
       local bal=(s.estimated and "~" or "")..tostring(s.balance)
       uRect(1,y,left,rh,C.black)
       if screen=="results" then
@@ -766,14 +811,15 @@ local function drawControl()
         uButton(left+1,y,middle,rh,s.decided and "STAYING" or "STAY",C.lime,C.black,not s.decided and "stay" or nil,s)
         uButton(left+middle+1,y,right,rh,"LEAVE",C.red,C.white,"leave",s)
       else
-        local title=s.roundBet and "READY" or (locked(s.account,mode) and "LOCK" or (s==nextPlayer and "PLAY" or "WAIT"))
-        uButton(left+1,y,middle,rh,title,C.lime,C.black,s==nextPlayer and "select" or nil,s)
+        local title=s.roundBet and "READY" or (locked(s.account,mode) and "LOCK" or (s==nextPlayer and enoughPlayers() and "PLAY" or "WAIT"))
+        uButton(left+1,y,middle,rh,title,C.lime,C.black,s==nextPlayer and enoughPlayers() and "select" or nil,s)
         uButton(left+middle+1,y,right,rh,"LEAVE",C.red,C.white,"leave",s)
       end
     end
+    uRosterPages(spinY-1,pageCount)
     if screen=="lobby" then
-      local canAdd=mode=="multi" and #sessions<CONFIG.maxPlayers
-      local canSpin=#players>0 and not nextPlayer
+      local canAdd=(mode=="multi" or mode=="high") and #sessions<CONFIG.maxPlayers
+      local canSpin=readyToSpin()
       if canAdd and canSpin then
         local addW=math.floor(CW/2)
         uButton(1,spinY,addW,spinH,CW<25 and "ADD" or "ADD CARD",C.gray,C.white,"join")
@@ -824,9 +870,15 @@ local function drawControl()
     uButton(1,CH-1,CW,1,"BACK",C.orange,C.black,"history_close")
   elseif screen=="betting" then
     uLabel(1,2,CW,"TURN: "..(current and current.account or "-"),C.yellow,C.green)
-    for i,s in ipairs(sessions) do
-      uLabel(1,2+i,CW,"P"..i.." ID"..s.account.." "..limitText(s.account,mode),C.white,C.green)
+    local pageSize=math.max(1,CH-6-actionH)
+    local pageCount=math.max(1,math.ceil(#sessions/pageSize))
+    rosterPage=math.max(1,math.min(rosterPage,pageCount))
+    for row=1,pageSize do
+      local i=(rosterPage-1)*pageSize+row
+      local s=sessions[i]; if not s then break end
+      uLabel(1,2+row,CW,"P"..i.." ID"..s.account.." "..limitText(s.account,mode),C.white,C.green)
     end
+    uRosterPages(CH-3-actionH,pageCount)
     uButton(2,CH-2-actionH,CW-2,actionH,CW<25 and "BACK" or "BACK TO PLAYERS",C.gray,C.white,"lobby")
   else
     uLabel(1,math.floor(CH/2),CW,screen=="spinning" and "WHEEL SPINNING" or "GAME PAUSED",C.yellow,C.green)
@@ -909,8 +961,10 @@ local function bank(command,acct,amount,pin)
   end
 end
 local function beginPlayer(player)
+  if not enoughPlayers() then screen="lobby"; status="High Roller needs at least 2 players."; return end
   if locked(player.account,mode) then screen="lobby"; status="Cooldown: "..limitText(player.account,mode); return end
   current=player; bets={}; total=0; chip=MODES[mode].initial; selectedChip=1
+  rosterPage=1
   pressedKey=nil; pressedTimer=nil; screen="betting"
   local ok,res=bank("bal",player.account,nil,player.pin)
   if ok==true and tonumber(res) then
@@ -934,10 +988,12 @@ local function login(pin)
   sessions[#sessions+1]=session
   current=nil; account=nil; bets={}; total=0; screen="lobby"; status="Signed in. Players bet in login order."
   if locked(session.account,mode) then status="Cooldown: "..limitText(session.account,mode)..". Other modes available."
+  elseif not enoughPlayers() then status="High Roller needs at least 2 players. Add a card."
   elseif #players>0 and nextSession()==session then beginPlayer(session) end
 end
 local function submitPlayer()
   if not current then screen="lobby"; status="Please sign in first."; return end
+  if not enoughPlayers() then screen="lobby"; status="High Roller needs at least 2 players."; return end
   if locked(current.account,mode) then screen="lobby"; status="Cooldown: "..limitText(current.account,mode); return end
   if MODES[mode].limit and total>MODES[mode].limit then status="Round limit exceeded."; return end
   status="Checking balance..."; draw()
@@ -964,6 +1020,7 @@ local function submitPlayer()
   else screen="lobby"; status="All bets accepted. Press SPIN." end
 end
 local function spin()
+  if mode=="high" and #players<2 then status="High Roller needs 2 confirmed players."; return end
   if #players==0 or nextSession() then status="Each signed-in player must bet or leave first."; return end
   local index=math.random(1,37)
   result=wheel[index]
@@ -1024,12 +1081,13 @@ local function spin()
     if ok==true and tonumber(res) then s.balance=tonumber(res); s.estimated=false
     else s.estimated=true end
   end
-  screen="results"; status=historyWriteFailed and "History save failed; current results are in memory." or "Each player chooses STAY or LEAVE."
+  rosterPage=1; screen="results"; status=historyWriteFailed and "History save failed; current results are in memory." or "Each player chooses STAY or LEAVE."
   sound("bell",1,14)
 end
 local function reset()
   for _,s in ipairs(sessions) do s.pin=nil end
   players={}; sessions={}; current=nil; bets={}; total=0; chip=CONFIG.minChip; mode=nil; screen="menu"
+  rosterPage=1
   pressedKey=nil; pressedTimer=nil
   status=speaker and "Choose a game mode" or "Connect a Speaker for sound"
   input=""; account=nil; result=nil; rotation=0; ballAngle=0
@@ -1129,6 +1187,8 @@ while true do
         elseif a=="limits_prev" then limitsPage=math.max(1,limitsPage-1)
         elseif a=="limits_next" then limitsPage=limitsPage+1
         elseif a=="limits_close" then screen=returnScreen or "menu"; returnScreen=nil
+        elseif a=="roster_prev" then rosterPage=math.max(1,rosterPage-1)
+        elseif a=="roster_next" then rosterPage=rosterPage+1
         elseif a=="history_newer" then historyPage=math.max(1,historyPage-1)
         elseif a=="history_older" then historyPage=historyPage+1
         elseif a=="history_close" then screen=returnScreen or "menu"; returnScreen=nil
