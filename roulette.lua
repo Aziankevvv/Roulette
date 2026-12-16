@@ -223,6 +223,7 @@ local history={}
 local historyPage=1
 local limitsPage=1
 local rosterPage=1
+local helpOffset=1
 local clockTimer=nil
 local returnScreen=nil
 local historyWriteFailed=false
@@ -656,7 +657,7 @@ local function nextSession()
   return nil
 end
 local function enoughPlayers()
-  if mode~="high" then return true end
+  if mode=="single" then return true end
   local count=0
   for _,s in ipairs(sessions) do
     if s.roundBet or not locked(s.account,mode) then count=count+1 end
@@ -664,7 +665,7 @@ local function enoughPlayers()
   return count>=2
 end
 local function readyToSpin()
-  return #players>=(mode=="high" and 2 or 1) and not nextSession()
+  return #players>=(mode=="single" and 1 or 2) and not nextSession()
 end
 local spinGlyphs={
   {"01111","10000","10000","01110","00001","00001","11110"},
@@ -785,6 +786,41 @@ local function uRosterPages(y,pageCount)
   uLabel(third+1,y,CW-2*third,rosterPage.."/"..pageCount,C.yellow,C.green)
   uButton(CW-third+1,y,third,1,">",C.gray,C.white,rosterPage<pageCount and "roster_next" or nil)
 end
+local helpParagraphs={
+  "Welcome to European roulette! The wheel has numbers 0 to 36. Choose a game mode to begin.",
+  "SINGLE: one player. Up to $15000 total per round. After 30 games: 30 minutes cooldown.",
+  "MULTIPLAYER: 2 to 10 players. Up to $50000 per player per round. After 30 games: 15 minutes cooldown.",
+  "HIGH ROLLER: 2 to 10 players. No fixed table limit. After 10 games: 24 hours cooldown.",
+  "Insert your bank disk. It is ejected after reading. Enter your five-digit PIN on this monitor.",
+  "In MULTIPLAYER and HIGH ROLLER use ADD CARD for each player. At least two eligible players must confirm bets before a spin.",
+  "Players bet in login order on the large table. Your balance and selected chip are shown there.",
+  "SINGLE chips: 100 yellow, 200 red, 500 green, 1000 blue, 2500 black. CLR resets the chip to 100.",
+  "MULTIPLAYER chips: 100 yellow, 500 red, 1000 green, 2500 blue, 5000 black. CLR resets the chip to 100.",
+  "HIGH ROLLER starts at 10000. Buttons ADD 2500 yellow, 5000 red, 10000 green, 25000 blue or 50000 black. CLR resets to 10000.",
+  "Tap a field to place the selected chip. Tap more fields or repeat to stack chips. UNDO removes the last chip.",
+  "Press CONFIRM to debit your total bet. Once everyone has confirmed, press SPIN below the wheel.",
+  "A single number pays 36 times your bet including stake. Dozens and columns pay 3 times. Red, black, odd, even and halves pay 2 times.",
+  "Zero only wins on a direct bet on 0. Winning bets are paid to the bank account after the spin.",
+  "After the result, each player chooses STAY or LEAVE. Previous chips are cleared for the next round.",
+  "Open LIMITS to see each card's remaining games or cooldown. RESULT HISTORY shows previous winning numbers.",
+}
+local function wrapHelp(width)
+  local lines={}
+  for _,paragraph in ipairs(helpParagraphs) do
+    local line=""
+    for word in paragraph:gmatch("%S+") do
+      while #word>width do
+        if line~="" then lines[#lines+1]=line; line="" end
+        lines[#lines+1]=word:sub(1,width); word=word:sub(width+1)
+      end
+      if #line+#word+(line~="" and 1 or 0)>width then lines[#lines+1]=line; line="" end
+      line=line=="" and word or (line.." "..word)
+    end
+    if line~="" then lines[#lines+1]=line end
+    lines[#lines+1]=""
+  end
+  return lines
+end
 local function drawControl()
   uiButtons={}; control.setBackgroundColor(C.green); control.clear()
   uRect(1,1,CW,1,C.black); uLabel(1,1,CW,"ROULETTE - PLAYER CONTROL",C.yellow,C.black)
@@ -793,7 +829,8 @@ local function drawControl()
   local footerH=CH>=14 and 2 or 1
   local footerY=CH-1-footerH
   if screen=="menu" then
-    uLabel(1,2,CW,"SELECT GAME MODE",C.white,C.green)
+    local prompt=namesWarning and "Could not read all card names." or (speaker and "SELECT GAME MODE" or "Connect a Speaker for sound")
+    uLabel(1,2,CW,prompt,C.white,C.green)
     local w=math.floor((CW-5)/2)
     local menuGap=CH>=12 and 1 or 0
     local h=math.floor((footerY-4-menuGap)/2)
@@ -871,6 +908,21 @@ local function drawControl()
         uLabel(1,spinY+math.floor((spinH-1)/2),CW,"SPIN ON TABLE",C.yellow,C.green)
       end
     end
+  elseif screen=="help" then
+    local lines=wrapHelp(CW-2)
+    local pageSize=math.max(1,CH-6)
+    local lastOffset=math.max(1,#lines-pageSize+1)
+    helpOffset=math.max(1,math.min(helpOffset,lastOffset))
+    uLabel(1,2,CW,"HOW TO PLAY "..helpOffset.."/"..lastOffset,C.yellow,C.green)
+    for row=1,pageSize do
+      local line=lines[helpOffset+row-1]; if not line then break end
+      control.setBackgroundColor(C.green); control.setTextColor(C.white)
+      control.setCursorPos(2,row+2); control.write(line)
+    end
+    local half=math.floor(CW/2)
+    uButton(1,CH-3,half,1,"UP",C.gray,C.white,helpOffset>1 and "help_up" or nil)
+    uButton(half+1,CH-3,CW-half,1,"DOWN",C.blue,C.white,helpOffset<lastOffset and "help_down" or nil)
+    uButton(1,CH-1,CW,1,"BACK",C.orange,C.black,"help_close")
   elseif screen=="limits" then
     local ids={}; for id in pairs(knownIds) do ids[#ids+1]=id end; table.sort(ids)
     local pageSize=math.max(1,math.floor((CH-6)/4))
@@ -926,7 +978,12 @@ local function drawControl()
   else
     uLabel(1,math.floor(CH/2),CW,screen=="spinning" and "WHEEL SPINNING" or "GAME PAUSED",C.yellow,C.green)
   end
-  if screen=="menu" or screen=="lobby" or screen=="results" or screen=="betting" then
+  if screen=="menu" then
+    uActionButton(1,footerY,CW,footerH,"HOW TO PLAY",C.blue,C.white,"help")
+    local half=math.floor(CW/2)
+    uActionButton(1,CH-1,half,2,CW<25 and "HISTORY" or "RESULT HISTORY",C.blue,C.white,"history")
+    uActionButton(half+1,CH-1,CW-half,2,"LIMITS",C.brown,C.white,"limits")
+  elseif screen=="lobby" or screen=="results" or screen=="betting" then
     local half=math.floor(CW/2)
     uActionButton(1,footerY,half,footerH,CW<25 and "HISTORY" or "RESULT HISTORY",C.blue,C.white,"history")
     uActionButton(half+1,footerY,CW-half,footerH,"LIMITS",C.brown,C.white,"limits")
@@ -934,7 +991,7 @@ local function drawControl()
     local col=last and (last==0 and "GREEN" or (red[last] and "RED" or "BLACK")) or ""
     uLabel(1,CH-1,CW,last and ("LAST: "..last.." "..col) or "NO RESULTS YET",C.yellow,C.green)
   end
-  uRect(1,CH,CW,1,C.black); uLabel(1,CH,CW,status,C.white,C.black)
+  if screen~="menu" then uRect(1,CH,CW,1,C.black); uLabel(1,CH,CW,status,C.white,C.black) end
 end
 local function draw()
   drawTable()
@@ -1004,7 +1061,7 @@ local function bank(command,acct,amount,pin)
   end
 end
 local function beginPlayer(player)
-  if not enoughPlayers() then screen="lobby"; status="High Roller needs at least 2 players."; return end
+  if not enoughPlayers() then screen="lobby"; status=MODES[mode].title.." needs at least 2 players."; return end
   if locked(player.account,mode) then screen="lobby"; status="Cooldown: "..limitText(player.account,mode); return end
   current=player; bets={}; total=0; chip=MODES[mode].initial; selectedChip=1
   rosterPage=1
@@ -1033,13 +1090,13 @@ local function login(pin)
   sessions[#sessions+1]=session
   current=nil; account=nil; bets={}; total=0; screen="lobby"; status="Signed in. Players bet in login order."
   if locked(session.account,mode) then status="Cooldown: "..limitText(session.account,mode)..". Other modes available."
-  elseif not enoughPlayers() then status="High Roller needs at least 2 players. Add a card."
+  elseif not enoughPlayers() then status=MODES[mode].title.." needs at least 2 players. Add a card."
   elseif #players>0 and nextSession()==session then beginPlayer(session) end
   if not nameSaved then status="Could not save card name." end
 end
 local function submitPlayer()
   if not current then screen="lobby"; status="Please sign in first."; return end
-  if not enoughPlayers() then screen="lobby"; status="High Roller needs at least 2 players."; return end
+  if not enoughPlayers() then screen="lobby"; status=MODES[mode].title.." needs at least 2 players."; return end
   if locked(current.account,mode) then screen="lobby"; status="Cooldown: "..limitText(current.account,mode); return end
   if MODES[mode].limit and total>MODES[mode].limit then status="Round limit exceeded."; return end
   status="Checking balance..."; draw()
@@ -1066,7 +1123,7 @@ local function submitPlayer()
   else screen="lobby"; status="All bets accepted. Press SPIN." end
 end
 local function spin()
-  if mode=="high" and #players<2 then status="High Roller needs 2 confirmed players."; return end
+  if mode~="single" and #players<2 then status=MODES[mode].title.." needs 2 confirmed players."; return end
   if #players==0 or nextSession() then status="Each signed-in player must bet or leave first."; return end
   local index=math.random(1,37)
   result=wheel[index]
@@ -1229,6 +1286,10 @@ while true do
           if #input~=5 then status="PIN must contain 5 digits"
           else local pin=input; input=""; login(pin); pin=nil end
         elseif a=="join" then waitForCard()
+        elseif a=="help" then screen="help"; helpOffset=1; status="Use UP and DOWN to read."
+        elseif a=="help_up" then helpOffset=helpOffset-1
+        elseif a=="help_down" then helpOffset=helpOffset+1
+        elseif a=="help_close" then screen="menu"; status="Choose a game mode."
         elseif a=="history" then returnScreen=screen; screen="history"; historyPage=1
         elseif a=="limits" then returnScreen=screen; screen="limits"; limitsPage=1
         elseif a=="limits_prev" then limitsPage=math.max(1,limitsPage-1)
